@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>魔法の杖AR</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none}
+    html,body{width:100%;height:100%;overflow:hidden;background:#070a14;color:#f4f7ff;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif}
+    #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:0}
+    #gl{position:fixed;inset:0;width:100%;height:100%;display:block;z-index:1;touch-action:none}
+    #vignette{position:fixed;inset:0;pointer-events:none;z-index:2;opacity:0;background:radial-gradient(ellipse at center,transparent 48%,rgba(235,32,32,.72) 100%);transition:opacity .08s}
+    #vignette.heal{background:radial-gradient(ellipse at center,transparent 52%,rgba(90,235,150,.55) 100%)}
+
+    /* Reticle */
+    #cross{position:fixed;left:50%;top:46%;width:42px;height:42px;transform:translate(-50%,-50%);pointer-events:none;z-index:3;transition:transform .12s}
+    #cross svg{width:100%;height:100%;fill:none;stroke:rgba(255,255,255,.78);stroke-width:1.4}
+    #cross.locked svg{stroke:#ffd66b;transform:scale(1.12)}
+    #cross.blocked svg{stroke:#56d8ff;stroke-dasharray:3 3}
+
+    /* Top Minimal HUD */
+    #hud{position:fixed;top:max(10px,env(safe-area-inset-top));left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;pointer-events:none;z-index:4}
+    .hud-box{background:rgba(8,12,24,.46);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:7px 10px;min-width:128px;max-width:44vw}
+    .hud-box.right{text-align:right}
+    .bar-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;letter-spacing:.03em;opacity:.92}
+    .bar-track{width:100%;height:6px;background:rgba(255,255,255,.16);border-radius:999px;overflow:hidden;margin:3px 0 5px}
+    .bar-track:last-child{margin-bottom:0}
+    .bar-fill{height:100%;width:100%;border-radius:999px;transition:width .22s ease}
+    .bar-fill.hp{background:linear-gradient(90deg,#3cd47e,#8cf5a8)}
+    .bar-fill.mp{background:linear-gradient(90deg,#3b8dff,#7cc8ff)}
+    .bar-fill.ehp{background:linear-gradient(90deg,#ff5252,#ff9c7a)}
+
+    /* Tiny Non-blocking Status Pills */
+    #statusRow{position:fixed;top:max(78px,calc(env(safe-area-inset-top) + 76px));left:12px;right:12px;display:flex;justify-content:space-between;align-items:center;gap:6px;z-index:4;pointer-events:none}
+    .pill-group{display:flex;gap:6px;flex-wrap:wrap;pointer-events:auto}
+    .pill{display:inline-flex;align-items:center;gap:4px;font-size:10px;padding:3px 8px;border-radius:999px;background:rgba(8,12,24,.55);border:1px solid rgba(255,255,255,.16);color:rgba(240,245,255,.88);backdrop-filter:blur(6px)}
+    .pill[data-mode="ai"]{border-color:rgba(86,216,255,.55);color:#8ce8ff}
+    .pill[data-state="listening"]{border-color:rgba(126,255,168,.55);color:#a4ffc5}
+    .pill[data-state="unavailable"]{border-color:rgba(255,186,92,.65);color:#ffd08a}
+    .pill[data-state="practice"]{border-color:rgba(130,190,255,.6);color:#a8d5ff}
+    .pill-btn{cursor:pointer;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.26);color:#fff;border-radius:999px;font-size:10px;padding:3px 9px}
+    .pill-btn:active{background:rgba(255,255,255,.24)}
+    .icon-btn{width:30px;height:30px;border-radius:50%;background:rgba(8,12,24,.55);border:1px solid rgba(255,255,255,.18);color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;pointer-events:auto}
+    .icon-btn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    .icon-btn.muted{opacity:.45}
+
+    /* Non-blocking Toast & Chant Readout (Never blocks center reticle) */
+    #toast{position:fixed;left:50%;top:17.5%;transform:translate(-50%,-8px);background:rgba(8,12,24,.72);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(8px);padding:6px 14px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.03em;white-space:nowrap;opacity:0;pointer-events:none;z-index:5;transition:opacity .18s,transform .18s}
+    #toast.show{opacity:1;transform:translate(-50%,0)}
+    #chantReadout{position:fixed;left:50%;bottom:154px;transform:translateX(-50%);font-size:12px;letter-spacing:.06em;color:#ffe08a;text-shadow:0 1px 6px rgba(0,0,0,.9);opacity:0;pointer-events:none;z-index:4;transition:opacity .2s}
+    #chantReadout.active{opacity:1}
+
+    /* Bottom Spell Dock & Circular Cast/Chant Button */
+    #spellsDock{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);display:grid;grid-template-columns:repeat(4,1fr);gap:8px;z-index:4;padding:0 10px}
+    .spell-btn{position:relative;overflow:hidden;width:52px;height:52px;border-radius:50%;border:1px solid rgba(255,255,255,.32);background:rgba(12,18,34,.5);backdrop-filter:blur(8px);color:#f2f6ff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;transition:border-color .15s,transform .12s,opacity .15s}
+    .spell-btn svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;z-index:1}
+    .spell-btn .sp-name{font-size:9px;letter-spacing:.02em;z-index:1}
+    .spell-btn .cd-fill{position:absolute;left:0;right:0;bottom:0;height:0;background:rgba(0,0,0,.58);pointer-events:none}
+    .spell-btn.selected{border-color:#ffd76b;box-shadow:0 0 14px rgba(255,215,107,.55);color:#ffe9a6;transform:scale(1.06)}
+    .spell-btn.low-mp{opacity:.48}
+    .spell-btn.on-cd{opacity:.68}
+
+    #castBtn{position:fixed;right:16px;bottom:max(140px,calc(env(safe-area-inset-bottom) + 132px));width:70px;height:70px;border-radius:50%;border:1.5px solid rgba(255,215,107,.7);background:rgba(24,30,52,.52);backdrop-filter:blur(10px);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;z-index:4;transition:transform .12s,box-shadow .2s}
+    #castBtn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    #castBtn span{font-size:10px;letter-spacing:.06em}
+    #castBtn.voice-mode{border-color:rgba(126,255,168,.68);box-shadow:0 0 16px rgba(126,255,168,.24)}
+    #castBtn:active{transform:scale(.94)}
+    #castBtn.nudge{animation:nudge .3s ease}
+    @keyframes nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+
+    /* Title & PvP Overlay */
+    #startOverlay,#resultOverlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;background:radial-gradient(ellipse at 50% 35%,rgba(16,24,48,.78),rgba(5,8,16,.92));backdrop-filter:blur(6px);z-index:10;text-align:center}
+    #resultOverlay{display:none}
+    .panel{width:100%;max-width:360px;display:flex;flex-direction:column;gap:12px;align-items:center}
+    h1{font-size:28px;font-weight:700;letter-spacing:.14em;text-shadow:0 2px 18px rgba(120,170,255,.45)}
+    .sub{font-size:12.5px;line-height:1.65;color:rgba(225,235,255,.84)}
+    .btn-stack{width:100%;display:flex;flex-direction:column;gap:9px;margin-top:4px}
+    .btn-row{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .action-btn{padding:12px 16px;border-radius:999px;border:1px solid rgba(255,215,107,.7);background:rgba(255,190,80,.18);color:#fff;font-size:14px;font-weight:600;letter-spacing:.04em;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+    .action-btn.sec{border-color:rgba(255,255,255,.32);background:rgba(255,255,255,.08);font-weight:500;font-size:13px}
+    .action-btn:disabled{opacity:.38;cursor:not-allowed}
+    .action-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+    #pvpPanel{width:100%;background:rgba(12,18,34,.85);border:1px solid rgba(255,255,255,.18);border-radius:16px;padding:14px;display:none;flex-direction:column;gap:10px;align-items:center;margin-top:4px}
+    #roomCodeBox{display:none;align-items:center;gap:10px;background:rgba(255,255,255,.07);padding:8px 14px;border-radius:10px;border:1px solid rgba(255,215,107,.4)}
+    #roomCodeVal{font-size:22px;font-weight:700;letter-spacing:.22em;color:#ffd76b}
+    #joinInputWrap{display:none;gap:8px;width:100%}
+    #joinCodeInput{flex:1;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.35);color:#fff;font-size:15px;text-align:center;letter-spacing:.18em;text-transform:uppercase}
+    #pvpStatusTxt{font-size:12px;color:#9cd4ff}
+
+    #resultTitle{font-size:34px;letter-spacing:.16em}
+    #resultTitle.win{color:#ffd76b;text-shadow:0 0 24px rgba(255,215,107,.6)}
+    #resultTitle.lose{color:#ff7e7e;text-shadow:0 0 24px rgba(255,100,100,.5)}
+    #resultStats{font-size:12px;color:rgba(225,235,255,.8);line-height:1.6}
+
+    /* Landscape Responsive Layout (e.g. 844x390) */
+    @media (orientation: landscape), (max-height: 480px) {
+      .hud-box{min-width:150px;padding:5px 10px}
+      #statusRow{top:max(72px,calc(env(safe-area-inset-top) + 68px))}
+      #toast{top:23%}
+      #spellsDock{grid-template-columns:repeat(8,1fr);gap:6px;bottom:max(10px,env(safe-area-inset-bottom))}
+      .spell-btn{width:44px;height:44px}
+      .spell-btn svg{width:16px;height:16px}
+      .spell-btn .sp-name{font-size:8.5px}
+      #castBtn{right:18px;bottom:70px;width:62px;height:62px}
+      #chantReadout{bottom:66px}
+      #startOverlay .panel{max-width:520px;gap:7px;max-height:94vh;overflow-y:auto;padding:4px 0}
+      h1{font-size:22px}
+      .sub{font-size:11.5px;line-height:1.45}
+      .action-btn{padding:8px 14px;font-size:12.5px}
+      #pvpPanel{padding:10px;gap:7px}
+    }
+  </style>
+</head>
+<body>
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="gl"></canvas>
+  <div id="vignette"></div>
+
+  <!-- Minimal Dynamic Reticle -->
+  <div id="cross" aria-hidden="true">
+    <svg viewBox="0 0 40 40">
+      <circle cx="20" cy="20" r="11"/>
+      <path d="M20 3v6M20 31v6M3 20h6M31 20h6"/>
+    </svg>
+  </div>
+
+  <!-- Minimal Top HUD -->
+  <div id="hud">
+    <div class="hud-box">
+      <div class="bar-row"><span>あなた HP</span><span id="phpTxt">100</span></div>
+      <div class="bar-track"><div id="phpBar" class="bar-fill hp"></div></div>
+      <div class="bar-row"><span>魔力</span><span id="pmpTxt">100</span></div>
+      <div class="bar-track"><div id="pmpBar" class="bar-fill mp"></div></div>
+    </div>
+    <div class="hud-box right">
+      <div class="bar-row"><span id="ehpTxt">140</span><span id="enemyLabel">魔導人形 HP</span></div>
+      <div class="bar-track"><div id="ehpBar" class="bar-fill ehp"></div></div>
+    </div>
+  </div>
+
+  <!-- Small Status Pills (Occlusion + Voice + Practice Toggle + Mute) -->
+  <div id="statusRow">
+    <div class="pill-group">
+      <span id="occBadge" class="pill" data-mode="virtual">遮蔽: 仮想障壁</span>
+      <span id="voiceBadge" class="pill" data-state="listening">詠唱: 音声待機中</span>
+      <button id="practiceToggle" class="pill-btn" type="button">練習モードへ</button>
+      <span id="pvpBadge" class="pill" style="display:none">対人戦同期中</span>
+    </div>
+    <button id="muteBtn" class="icon-btn" type="button" aria-label="音声切替">
+      <svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+    </button>
+  </div>
+
+  <div id="toast"></div>
+  <div id="chantReadout"></div>
+
+  <!-- Circular Action Button & 8 Line-art Spell Buttons -->
+  <button id="castBtn" class="voice-mode" type="button" aria-label="詠唱発動">
+    <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8"/></svg>
+    <span id="castLabel">詠唱</span>
+  </button>
+  <div id="spellsDock"></div>
+
+  <!-- Title / Mode Selection Overlay -->
+  <div id="startOverlay">
+    <div class="panel">
+      <h1>魔法の杖AR</h1>
+      <p class="sub">現実の風景に浮かぶ魔導人形や対戦相手と魔法で撃ち合うAR決闘。<br>呪文名（焔玉・氷槍・雷撃・風刃・水流・光矢・闇弾・癒し）を声で唱えて発動せよ。</p>
+      <div class="btn-stack">
+        <button id="btnSoloCam" class="action-btn" type="button">
+          <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          カメラARで始める（ソロ）
+        </button>
+        <button id="btnSoloSim" class="action-btn sec" type="button">カメラなしで試す（仮想アリーナ）</button>
+        <div class="btn-row">
+          <button id="btnHostPvP" class="action-btn sec" type="button">対人戦：部屋を作る</button>
+          <button id="btnJoinPvP" class="action-btn sec" type="button">対人戦：部屋に入る</button>
+        </div>
+      </div>
+
+      <div id="pvpPanel">
+        <div id="pvpStatusTxt">部屋を準備中…</div>
+        <div id="roomCodeBox">
+          <span id="roomCodeVal">-----</span>
+          <button id="copyCodeBtn" class="pill-btn" type="button">コピー</button>
+        </div>
+        <div id="joinInputWrap">
+          <input id="joinCodeInput" type="text" maxlength="6" placeholder="5桁コード">
+          <button id="confirmJoinBtn" class="pill-btn" type="button">接続</button>
+        </div>
+        <div class="btn-row">
+          <button id="pvpStartCamBtn" class="action-btn" type="button" disabled>カメラで対戦</button>
+          <button id="pvpStartSimBtn" class="action-btn sec" type="button" disabled>仮想で対戦</button>
+        </div>
+        <button id="pvpBackBtn" class="pill-btn" type="button">戻る</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Result Overlay -->
+  <div id="resultOverlay">
+    <div class="panel">
+      <h2 id="resultTitle">勝利！</h2>
+      <p id="resultSub" class="sub"></p>
+      <p id="resultStats"></p>
+      <div class="btn-row" style="margin-top:6px">
+        <button id="rematchBtn" class="action-btn" type="button">再戦する</button>
+        <button id="titleReturnBtn" class="action-btn sec" type="button">タイトルへ</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/three-stack.min.js"></script>
+  <script src="vendor/peerjs.min.js"></script>
+  <script src="js/textures-models.js"></script>
+  <script src="js/spells-audio.js"></script>
+  <script src="js/ar-occlusion-voice-pvp.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
