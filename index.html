@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>魔法の杖AR</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#0b1020;font-family:sans-serif;color:#fff}
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#fallback{position:fixed;inset:0;background:radial-gradient(ellipse at 50% 30%,#2a3a6b,#0b1020 70%)}
+#fx{position:fixed;inset:0;width:100%;height:100%}
+#hud{position:fixed;top:0;left:0;right:0;padding:10px 14px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none;text-shadow:0 1px 4px #000}
+.bar{width:38vw;max-width:220px;height:8px;background:rgba(255,255,255,.25);border-radius:4px;overflow:hidden;margin-top:4px}
+.bar>i{display:block;height:100%;background:#7ee08a;transition:width .3s}
+.bar.mp>i{background:#6bb8ff}
+.small{font-size:12px;opacity:.9}
+#enemyName{text-align:right}
+#cross{position:fixed;left:50%;top:46%;width:44px;height:44px;transform:translate(-50%,-50%);pointer-events:none}
+#cross:before,#cross:after{content:"";position:absolute;background:rgba(255,255,255,.85)}
+#cross:before{left:50%;top:0;width:2px;height:100%;transform:translateX(-50%)}
+#cross:after{top:50%;left:0;height:2px;width:100%;transform:translateY(-50%)}
+#cross i{position:absolute;inset:10px;border:2px solid rgba(255,255,255,.7);border-radius:50%}
+#spells{position:fixed;left:0;right:0;bottom:14px;display:flex;justify-content:center;gap:10px;padding:0 8px}
+.spell{width:56px;height:56px;border-radius:50%;border:1px solid rgba(255,255,255,.55);background:rgba(20,26,48,.45);backdrop-filter:blur(4px);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;cursor:pointer}
+.spell svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.spell span{font-size:10px}
+.spell.sel{border-color:#ffd76b;box-shadow:0 0 14px rgba(255,215,107,.8)}
+.spell.cd{opacity:.35}
+#castBtn{position:fixed;right:18px;bottom:96px;width:84px;height:84px;border-radius:50%;border:1px solid rgba(255,255,255,.6);background:rgba(255,180,60,.35);backdrop-filter:blur(4px);color:#fff;font-size:15px;cursor:pointer}
+#castBtn:active{background:rgba(255,180,60,.65)}
+#msg{position:fixed;left:50%;top:18%;transform:translateX(-50%);font-size:20px;font-weight:700;text-shadow:0 2px 8px #000;pointer-events:none;text-align:center;white-space:nowrap}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:rgba(8,12,28,.72);z-index:5;text-align:center;padding:24px}
+#start h1{font-size:30px;letter-spacing:.1em}
+#start p{font-size:14px;line-height:1.7;opacity:.92}
+#start button{font-size:17px;padding:14px 34px;border-radius:999px;border:1px solid #ffd76b;background:rgba(255,180,60,.25);color:#fff;cursor:pointer}
+</style></head><body>
+<div id="fallback"></div>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="fx"></canvas>
+<div id="cross"><i></i></div>
+<div id="hud">
+  <div><div class="small">あなた HP</div><div class="bar"><i id="php" style="width:100%"></i></div>
+  <div class="small" style="margin-top:6px">魔力</div><div class="bar mp"><i id="pmp" style="width:100%"></i></div></div>
+  <div id="enemyName"><div class="small">浮遊する魔導人形 HP</div><div class="bar"><i id="ehp" style="width:100%;background:#ff8a7e"></i></div></div>
+</div>
+<div id="msg"></div>
+<button id="castBtn">放つ</button>
+<div id="spells"></div>
+<div id="start">
+  <h1>魔法の杖AR</h1>
+  <p>スマホをかざすと、目の前の景色の中に魔導人形が浮かぶ。<br>
+  魔法を選んで「放つ」。照準に人形が入っているほど当たる。<br>
+  人形も反撃してくる。HPを削り切れば勝ち。</p>
+  <button id="startBtn">カメラで始める</button>
+  <button id="startBtn2" style="border-color:rgba(255,255,255,.5);background:transparent;font-size:14px;padding:10px 24px">カメラなしで試す</button>
+</div>
+<script>
+const SPELLS=[
+ {id:'fire', name:'焔玉', color:'#ff7a3c', mp:12, dmg:16, cd:900, speed:9, r:16, icon:'M12 3c2 4 6 6 6 11a6 6 0 1 1-12 0c0-3 2-5 3-7 1 2 2 3 3 3 0-3 0-5 0-7z'},
+ {id:'ice', name:'氷槍', color:'#9fe6ff', mp:10, dmg:13, cd:700, speed:13, r:11, icon:'M12 2v20M12 2l-4 5M12 2l4 5M7 14l5 3 5-3'},
+ {id:'bolt', name:'雷撃', color:'#ffe95e', mp:16, dmg:22, cd:1400, speed:20, r:10, icon:'M13 2L5 13h5l-2 9 8-11h-5z'},
+ {id:'wind', name:'風刃', color:'#a8ffc9', mp:8, dmg:10, cd:500, speed:15, r:13, icon:'M3 8h11a3 3 0 1 0-3-3M2 13h15a3 3 0 1 1-3 3M4 18h8'},
+ {id:'water', name:'水流', color:'#5ea8ff', mp:10, dmg:12, cd:800, speed:11, r:15, icon:'M12 3c3 5 7 8 7 12a7 7 0 1 1-14 0c0-4 4-7 7-12z'},
+ {id:'light', name:'光矢', color:'#fff3b0', mp:14, dmg:18, cd:1100, speed:17, r:11, icon:'M12 2v6M12 16v6M2 12h6M16 12h6M5 5l4 4M15 15l4 4M19 5l-4 4M9 15l-4 4'},
+ {id:'dark', name:'闇弾', color:'#c99aff', mp:18, dmg:26, cd:1800, speed:8, r:20, icon:'M20 14A8 8 0 1 1 10 4a6.5 6.5 0 0 0 10 10z'},
+ {id:'heal', name:'癒し', color:'#8affb0', mp:20, dmg:-25, cd:3000, speed:0, r:0, icon:'M12 5v14M5 12h14'},
+];
+let sel=0, php=100, pmp=100, ehp=120, emax=120, playing=false, lastCast=0;
+const cv=document.getElementById('fx'), ctx=cv.getContext('2d');
+let W,H; function rs(){W=cv.width=innerWidth;H=cv.height=innerHeight} addEventListener('resize',rs);rs();
+const enemy={x:.5,y:.42,t:0,flash:0};
+let parts=[], projs=[], eprojs=[];
+const spellsEl=document.getElementById('spells');
+SPELLS.forEach((s,i)=>{const b=document.createElement('button');b.className='spell'+(i==0?' sel':'');
+ b.innerHTML=`<svg viewBox="0 0 24 24"><path d="${s.icon}"/></svg><span>${s.name}</span>`;
+ b.onclick=()=>{sel=i;document.querySelectorAll('.spell').forEach((e,j)=>e.classList.toggle('sel',j==i))};
+ spellsEl.appendChild(b);});
+function msg(t,ms=1400){const m=document.getElementById('msg');m.textContent=t;setTimeout(()=>{if(m.textContent===t)m.textContent=''},ms)}
+function burst(x,y,color,n=26,sp=3){for(let i=0;i<n;i++){const a=Math.random()*6.28,v=(Math.random()*.8+.2)*sp;
+ parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-0.6,life:1,color,r:Math.random()*3+1.5})}}
+function cast(){
+ if(!playing)return; const s=SPELLS[sel], now=performance.now();
+ if(now-lastCast<s.cd){msg('まだ詠唱中');return}
+ if(pmp<s.mp){msg('魔力が足りない');return}
+ lastCast=now; pmp-=s.mp;
+ if(s.id==='heal'){php=Math.min(100,php+25);burst(W/2,H*.8,s.color,30,2);msg('癒しの魔法');update();return}
+ const ex=enemy.x*W, ey=enemy.y*H;
+ projs.push({x:W/2,y:H*.92,tx:ex,ty:ey,t:0,s});
+}
+document.getElementById('castBtn').addEventListener('touchstart',e=>{e.preventDefault();cast()},{passive:false});
+document.getElementById('castBtn').addEventListener('click',cast);
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();cast()}
+ const n=parseInt(e.key); if(n>=1&&n<=SPELLS.length)document.querySelectorAll('.spell')[n-1].click()});
+function update(){document.getElementById('php').style.width=Math.max(0,php)+'%';
+ document.getElementById('pmp').style.width=Math.max(0,pmp)+'%';
+ document.getElementById('ehp').style.width=Math.max(0,ehp/emax*100)+'%'}
+let lastEnemyAtk=0;
+function loop(ts){
+ requestAnimationFrame(loop);
+ ctx.clearRect(0,0,W,H);
+ if(!playing)return;
+ pmp=Math.min(100,pmp+0.06); update();
+ enemy.t+=0.016;
+ enemy.x=.5+Math.sin(enemy.t*.7)*.26;
+ enemy.y=.42+Math.sin(enemy.t*1.3)*.07;
+ const ex=enemy.x*W, ey=enemy.y*H;
+ // enemy: floating golem
+ ctx.save(); ctx.translate(ex,ey);
+ const fl=enemy.flash>0; enemy.flash-=0.016;
+ ctx.fillStyle=fl?'#fff':'rgba(38,44,78,.92)';
+ ctx.beginPath();ctx.ellipse(0,0,34,44,0,0,6.29);ctx.fill();
+ ctx.strokeStyle='rgba(180,200,255,.8)';ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle='#ffd76b';
+ ctx.beginPath();ctx.arc(-12,-14,5,0,6.29);ctx.arc(12,-14,5,0,6.29);ctx.fill();
+ ctx.strokeStyle='#ffd76b';ctx.beginPath();ctx.arc(0,8,13,.3,2.84);ctx.stroke();
+ ctx.strokeStyle='rgba(160,190,255,.55)';
+ ctx.beginPath();ctx.ellipse(0,58,30,8,0,0,6.29);ctx.stroke();
+ ctx.restore();
+ // enemy attack
+ if(ts-lastEnemyAtk>2600 && ehp>0){lastEnemyAtk=ts;
+   eprojs.push({x:ex,y:ey,t:0}); msg('人形の反撃！',900)}
+ eprojs=eprojs.filter(p=>{p.t+=0.02;const x=p.x+(W/2-p.x)*p.t, y=p.y+(H*.85-p.y)*p.t, r=8+p.t*22;
+   ctx.fillStyle='rgba(255,110,90,.9)';ctx.beginPath();ctx.arc(x,y,r,0,6.29);ctx.fill();
+   if(p.t>=1){php-=9;burst(W/2,H*.85,'#ff6e5a',24,3);msg('当たった！ HP-9');update();
+     if(php<=0){playing=false;msg('敗北… もう一度挑もう',4000);setTimeout(()=>location.reload(),4200)} return false} return true});
+ // player projectiles
+ projs=projs.filter(p=>{p.t+=0.03*p.s.speed/10;
+   const x=p.x+(p.tx-p.x)*p.t, y=p.y+(p.ty-p.y)*p.t - Math.sin(p.t*3.14)*30;
+   ctx.fillStyle=p.s.color;ctx.shadowColor=p.s.color;ctx.shadowBlur=18;
+   ctx.beginPath();ctx.arc(x,y,p.s.r*(0.5+p.t*0.7),0,6.29);ctx.fill();ctx.shadowBlur=0;
+   if(Math.random()<.8)parts.push({x,y,vx:(Math.random()-.5)*1.4,vy:(Math.random()-.5)*1.4,life:.7,color:p.s.color,r:2.4});
+   if(p.t>=1){const dx=p.tx-enemy.x*W, dy=p.ty-enemy.y*H, d=Math.hypot(dx,dy);
+     if(d<70){ehp-=p.s.dmg;enemy.flash=.18;burst(enemy.x*W,enemy.y*H,p.s.color,34,4);
+       msg(p.s.name+'命中！ '+p.s.dmg+'ダメージ');
+       if(ehp<=0){playing=false;burst(enemy.x*W,enemy.y*H,'#ffd76b',90,6);msg('勝利！ 魔導人形を倒した',5000);
+         setTimeout(()=>location.reload(),5200)}}
+     else msg('外れた… 照準に合わせて放とう');
+     update(); return false} return true});
+ parts=parts.filter(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.03;p.life-=0.02;
+   ctx.globalAlpha=Math.max(0,p.life);ctx.fillStyle=p.color;
+   ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.29);ctx.fill();ctx.globalAlpha=1;return p.life>0});
+}
+requestAnimationFrame(loop);
+async function start(cam){
+ document.getElementById('start').style.display='none'; playing=true; update();
+ msg('魔導人形が現れた！',1800);
+ if(cam){try{const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+   document.getElementById('cam').srcObject=st;}catch(e){msg('カメラが使えないので背景なしで開始',2200)}}
+}
+document.getElementById('startBtn').onclick=()=>start(true);
+document.getElementById('startBtn2').onclick=()=>start(false);
+</script></body></html>
