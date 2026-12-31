@@ -153,9 +153,12 @@
     body.setup #cross{top:50%}
     #setupInfo{display:none;position:fixed;left:50%;top:max(10px,env(safe-area-inset-top));transform:translateX(-50%);font-size:11px;white-space:nowrap;background:rgba(8,12,24,.55);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:4px 12px;z-index:6;pointer-events:none}
     body.setup #setupInfo{display:block}
-    #setupPanel,#adjustSheet{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:max(10px,env(safe-area-inset-bottom));width:min(400px,calc(100vw - 20px));max-height:46vh;overflow-y:auto;flex-direction:column;gap:8px;padding:10px;background:rgba(8,12,24,.66);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.16);border-radius:16px;z-index:6}
+    #setupPanel,#adjustSheet{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:max(10px,env(safe-area-inset-bottom));width:min(400px,calc(100vw - 20px));max-height:60vh;overflow-y:auto;flex-direction:column;gap:8px;padding:10px;background:rgba(8,12,24,.66);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.16);border-radius:16px;z-index:6}
     #setupMsg{font-size:12px;line-height:1.5;text-align:center;min-height:36px}
-    #heightChips,.setup-row{display:flex;gap:7px;justify-content:center;align-items:center;flex-wrap:wrap}
+    #heightChips,#poseChips,.setup-row{display:flex;gap:7px;justify-content:center;align-items:center;flex-wrap:wrap}
+    #roomMap{display:none;width:92px;height:92px;flex:0 0 auto;align-self:center}
+    #poseChips button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.26);color:#fff;border-radius:999px;font-size:11px;padding:5px 12px}
+    #poseChips button.on{border-color:#ffd76b;color:#ffe9a6}
     #heightChips button,.stepper button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.26);color:#fff;border-radius:999px;font-size:11px;padding:5px 12px}
     #heightChips button.on{border-color:#ffd76b;color:#ffe9a6}
     #setupPanel .action-btn{padding:9px 16px;font-size:13px}
@@ -226,11 +229,13 @@
   </button>
   <div id="setupInfo"></div>
   <div id="setupPanel">
+    <canvas id="roomMap" width="240" height="240" aria-label="上から見た部屋"></canvas>
     <p id="setupMsg"></p>
+    <div id="poseChips"><button type="button" data-p="1.3">立って遊ぶ</button><button type="button" data-p="1">座って遊ぶ</button></div>
+    <button id="sScan" class="action-btn" type="button">部屋を読み取る</button>
     <div id="heightChips"><button type="button" data-h="desk">机</button><button type="button" data-h="waist">腰の高さ</button><button type="button" data-h="wall">壁</button></div>
     <div class="setup-row">
-      <button id="sPlace" class="action-btn" type="button">ここを押さえる</button>
-      <button id="sScan" class="action-btn sec" type="button">見回して認識</button>
+      <button id="sPlace" class="action-btn sec" type="button">壁を指で足す</button>
     </div>
     <div class="setup-row">
       <button id="sUndo" class="pill-btn" type="button">戻す</button>
@@ -312,6 +317,8 @@
   <script src="vendor/peerjs.min.js"></script>
   <script src="js/ar-geometry.js"></script>
   <script src="js/ar-field.js"></script>
+  <script src="js/ar-room.js"></script>
+  <script src="js/ar-scan.js"></script>
   <script src="js/ar-setup.js"></script>
   <script src="js/ar-party.js"></script>
   <script src="js/textures-models.js"></script>

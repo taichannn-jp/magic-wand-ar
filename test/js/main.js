@@ -361,6 +361,7 @@
 
   // --- Party (passphrase rooms, up to six players) ---
   let sendTimer = 0;
+  let enemyScale = 1;
   let focused = null;
   const party = window.MagicParty.createParty({
     THREE, scene,
@@ -547,7 +548,7 @@
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
       const side = Math.random() < 0.5 ? -1 : 1;
       const candidate = state.enemy.pos.clone().addScaledVector(right, side * 1.45);
-      occlusion.resolveXZCollision(candidate, 0.6);
+      occlusion.resolveXZCollision(candidate, 0.6 * enemyScale);
       state.enemy.targetPos.x = candidate.x;
       state.enemy.targetPos.z = candidate.z;
     }
@@ -741,6 +742,7 @@
     state.cameraActive = false;
     state.arField = false;
     fallbackArena.visible = true;
+    golem.visible = true;
     document.body.classList.remove('ar');
     occlusion.setMode('virtual', '仮想地形');
   }
@@ -764,6 +766,7 @@
       return;
     }
     state.arField = true;
+    golem.visible = false; // no enemy while the room is being set up
     document.body.classList.add('ar');
     occlusion.setMode('field', '部屋を登録中');
     camera.position.set(...field.camPos);
@@ -787,12 +790,12 @@
     if (!m || party.host || !field.shared || !state.arField) return;
     field.setPhoneHeight(field.phoneHeight * (m.ab / field.shared.length));
     field.walls = m.walls.map(w => ({ a: [...w.a], b: [...w.b], h: w.h, src: w.src }));
-    occlusion.setFieldWalls(field.walls, field.floorY);
+    occlusion.setFieldWalls(field.walls, field.floorY, field.scanMeshes);
     showToast('部屋の持ち主の壁を使います', 1600);
   }
 
   function prepareArena() {
-    occlusion.setMode('field', field.walls.length ? `登録した壁 ${field.walls.length}枚` : '仮の壁');
+    occlusion.setMode('field', field.walls.some(w => w.src === 'scan') ? '読み取った部屋' : field.walls.length ? `登録した壁 ${field.walls.length}枚` : '仮の壁');
     let walls = field.walls;
     const ahead = field.sensorActive ? G.headingOf(field.quat()) : 0;
     if (!walls.length && state.mode === 'pvp' && field.shared) {
@@ -807,7 +810,7 @@
       });
       showToast('登録した壁がないので、仮の壁を置きました', 2200);
     }
-    occlusion.setFieldWalls(walls, field.floorY);
+    occlusion.setFieldWalls(walls, field.floorY, field.scanMeshes);
     return ahead;
   }
 
@@ -869,9 +872,14 @@
     camera.position.copy(origin);
 
     const front = G.rotY([0, 0, -1], ahead);
-    const enemyY = occlusion.floorY + 0.84;
+    const room = occlusion.mode === 'field' ? occlusion.room : null;
+    enemyScale = room && Math.min(room.maxU - room.minU, room.maxV - room.minV) < 4.5 ? 0.65 : 1;
+    const enemyY = occlusion.floorY + 0.84 * enemyScale;
     const reach = state.arField ? 3.5 : 5.4;
     state.enemy.pos.set(origin.x + front[0] * reach, enemyY, origin.z + front[2] * reach);
+    // A small real room gets a smaller golem, kept inside its walls.
+    occlusion.clampToRoom(state.enemy.pos, 0.6 * enemyScale);
+    golem.scale.setScalar(enemyScale);
     state.enemy.targetPos.copy(state.enemy.pos);
     state.enemy.aiState = 'patrol';
     state.enemy.attackCooldown = 2.4;
@@ -1258,7 +1266,7 @@
           ai.aiState = 'chase';
           const toPlayer = new THREE.Vector3(camera.position.x - ai.pos.x, 0, camera.position.z - ai.pos.z).normalize();
           const chaseStop = camera.position.clone().addScaledVector(toPlayer, -4.2);
-          ai.targetPos.set(chaseStop.x, occlusion.floorY + 0.84, chaseStop.z);
+          ai.targetPos.set(chaseStop.x, occlusion.floorY + 0.84 * enemyScale, chaseStop.z);
         } else if (ai.stateTimer > 2.6 || ai.aiState === 'chase') {
           ai.stateTimer = 0;
           const covers = occlusion.getCoverPositions(camera.position);
@@ -1266,7 +1274,7 @@
             const c = covers[Math.floor(Math.random() * covers.length)];
             ai.aiState = 'cover';
             ai.coverRef = c;
-            ai.targetPos.set(c.x, occlusion.floorY + 0.84, c.z);
+            ai.targetPos.set(c.x, occlusion.floorY + 0.84 * enemyScale, c.z);
           } else {
             ai.aiState = 'patrol';
             const angle = Math.atan2(ai.pos.x - camera.position.x, ai.pos.z - camera.position.z) + (Math.random() - 0.5) * 1.1;
@@ -1278,10 +1286,10 @@
             const ringDist = state.ringDist + Math.random() * 0.6;
             ai.targetPos.set(
               camera.position.x + Math.sin(angle) * ringDist,
-              occlusion.floorY + 0.84,
+              occlusion.floorY + 0.84 * enemyScale,
               camera.position.z + Math.cos(angle) * ringDist
             );
-            occlusion.resolveXZCollision(ai.targetPos, 0.65);
+            occlusion.resolveXZCollision(ai.targetPos, 0.65 * enemyScale);
           }
         }
 
@@ -1300,8 +1308,8 @@
           ai.pos.x += (moveDx / moveD) * step;
           ai.pos.z += (moveDz / moveD) * step;
         }
-        ai.pos.y = occlusion.floorY + 0.84;
-        occlusion.resolveXZCollision(ai.pos, 0.58);
+        ai.pos.y = occlusion.floorY + 0.84 * enemyScale;
+        occlusion.resolveXZCollision(ai.pos, 0.58 * enemyScale);
 
         golem.position.copy(ai.pos);
         golem.lookAt(camera.position.x, ai.pos.y, camera.position.z);
@@ -1474,7 +1482,7 @@
       updateHud();
     } else {
       // Grounded Golem idle stance on Title Screen
-      golem.position.set(0, occlusion.floorY + 0.84, -4.2);
+      golem.position.set(0, occlusion.floorY + 0.84 * enemyScale, -4.2);
       golem.rotation.y = Math.sin(idleT * 0.5) * 0.25;
       golem.userData.parts.bodyGroup.position.y = Math.sin(idleT * 1.6) * 0.04;
       golem.userData.parts.halo.rotation.z += dt * 0.5;
@@ -1526,6 +1534,7 @@
       applyPlayerDamage(dmg, '試験');
       if (state.mode === 'pvp') party.sendHit({ castId: 'qa', shooter: 0, spellId: 'fire', blocked: false, dmg, hp: state.playerHp });
     },
+    placeEnemy: (x, z) => { state.enemy.pos.x = x; state.enemy.pos.z = z; state.enemy.targetPos.set(x, state.enemy.pos.y, z); state.enemy.attackCooldown = 9; },
     raiseShield: () => raiseShield('button'),
     setTimeLeft: (v) => { state.timeLeft = v; },
     simulateVoiceChant: (spellName) => {

@@ -17,7 +17,7 @@
     const stats = loadStats();
     const ui = {
       active: false, mode: 'solo', step: 'walls', first: null, height: 'wall',
-      scanning: false, lastScan: 0, calib: null, drift: null, fps: 0
+      calib: null, drift: null, fps: 0
     };
     const group = new THREE.Group();
     scene.add(group);
@@ -30,30 +30,71 @@
     group.add(firstDot, driftDot, preview);
 
     const aim = () => field.floorAt(innerWidth / 2, innerHeight / 2, video);
-    const refreshWalls = () => occlusion.setFieldWalls(field.walls, field.floorY);
+    const refreshWalls = () => occlusion.setFieldWalls(field.walls, field.floorY, field.scanMeshes);
+
+    const scanner = g.MagicScan.createScanner({ field, video, onChange: (s) => {
+      if (!ui.active) return;
+      if (s.phase === 'done') refreshWalls();
+      render();
+    } });
+
+    // Top view: what was recognised, seen from above, with the player in the middle.
+    function drawMap() {
+      const c = $('roomMap'), boxes = field.walls.filter(w => w.src === 'scan' || w.src === 'boundary');
+      c.style.display = boxes.length && !ui.first ? 'block' : 'none';
+      if (!boxes.length) return;
+      const x = c.getContext('2d'), size = c.width;
+      let reach = 1;
+      boxes.forEach(w => [w.a, w.b].forEach(p => { reach = Math.max(reach, Math.abs(p[0] - field.camPos[0]), Math.abs(p[1] - field.camPos[2])); }));
+      const k = (size / 2 - 8) / reach, at = p => [size / 2 + (p[0] - field.camPos[0]) * k, size / 2 + (p[1] - field.camPos[2]) * k];
+      x.clearRect(0, 0, size, size);
+      x.lineCap = 'butt';
+      boxes.forEach(w => {
+        x.strokeStyle = w.src === 'boundary' ? '#8fb4ff' : w.h > 1 ? '#ffd76b' : '#86f5c2';
+        x.lineWidth = Math.max(2, (w.src === 'boundary' ? 0.06 : w.t) * k);
+        x.beginPath(); x.moveTo(...at(w.a)); x.lineTo(...at(w.b)); x.stroke();
+      });
+      const dir = field.dirFromScreen(innerWidth / 2, innerHeight / 2, video) || [0, 0, -1];
+      const heading = Math.atan2(dir[2], dir[0]);
+      x.fillStyle = 'rgba(255,255,255,.25)';
+      x.beginPath(); x.moveTo(size / 2, size / 2); x.arc(size / 2, size / 2, 34, heading - 0.35, heading + 0.35); x.fill();
+      x.fillStyle = '#fff';
+      x.beginPath(); x.arc(size / 2, size / 2, 5, 0, 7); x.fill();
+    }
 
     function message() {
       if (ui.calib) return ui.calib.first ? '向きを変えて、同じ目印をもう一度さわる' : '遠くの動かない目印を、画面の端の方でさわる';
       if (!field.sensorActive) return '端末の向きが取れません。「動作と方向」の許可を確かめてください';
       if (ui.step === 'alignA') return '全員が同じ床の点を2つ使います。1点目に照準を合わせて押す';
       if (ui.step === 'alignB') return '2点目に照準を合わせて押す（1m以上離す）';
-      if (ui.guest) return '位置合わせができました。壁は部屋の持ち主が登録したものを使います';
-      if (ui.scanning) return 'ゆっくり見回してください。家具の足元が映ると壁になります';
+      const s = scanner.state, r = s.result;
+      if (s.phase === 'looking') return `${s.note || 'その場でゆっくり1周してください。床が映る向きで'}（${s.shots}/${scanner.SECTORS}）${s.loading ? ' ' + s.loading : ''}`;
+      if (s.phase === 'thinking') return s.loading || s.note || '読み取っています';
       if (ui.first) return 'もう一方の端の足元に合わせて押す';
-      return '壁や机の足元の端に照準を合わせて押す';
+      if (s.note) return s.note;
+      if (r) return `部屋は約${r.size[0].toFixed(1)}×${r.size[1].toFixed(1)}m。家具と壁を${r.obstacles}個読み取りました`;
+      if (ui.guest) return '位置合わせができました。自分の場所からも読み取ると、家具に隠れる見え方が正確になります';
+      return '床が映る高さで構えて「部屋を読み取る」を押してください';
     }
     function render() {
       $('setupMsg').textContent = message();
       const aligning = ui.step !== 'walls';
       $('heightChips').style.display = aligning ? 'none' : 'flex';
+      const busy = scanner.state.phase === 'looking' || scanner.state.phase === 'thinking';
       $('sScan').style.display = aligning ? 'none' : 'inline-flex';
-      $('sStart').disabled = aligning;
+      $('sScan').disabled = scanner.state.phase === 'thinking';
+      $('sScan').textContent = scanner.state.phase === 'looking' ? '読み取りを終える' : scanner.state.phase === 'thinking' ? '読み取り中…' : scanner.state.result ? 'もう一度読み取る' : '部屋を読み取る';
+      $('poseChips').style.display = aligning || busy || scanner.state.result ? 'none' : 'flex';
+      document.querySelectorAll('#poseChips button').forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.p - field.phoneHeight) < 0.01));
+      $('sStart').disabled = aligning || busy;
       $('sStart').textContent = ui.mode === 'pvp' ? '準備できた' : 'この部屋で始める';
       // Guests of a party take the walls from the room holder, so there is nothing to register.
       const noWalls = ui.guest && !aligning;
-      if (noWalls) { $('heightChips').style.display = 'none'; $('sScan').style.display = 'none'; }
-      ['sPlace', 'sUndo', 'sClear'].forEach(id => { $(id).style.display = noWalls ? 'none' : ''; });
-      $('sScan').textContent = ui.scanning ? '認識を止める' : '見回して認識';
+      if (noWalls || busy || scanner.state.result) $('heightChips').style.display = 'none';
+      ['sPlace', 'sUndo', 'sClear'].forEach(id => { $(id).style.display = noWalls || busy ? 'none' : ''; });
+      // Once the room has been read, placing walls by finger is only a small extra.
+      $('sPlace').className = scanner.state.result ? 'pill-btn' : 'action-btn sec';
+      drawMap();
       document.querySelectorAll('#heightChips button').forEach(b => b.classList.toggle('on', b.dataset.h === ui.height));
       $('heightVal').textContent = field.phoneHeight.toFixed(2) + 'm';
       $('fovVal').textContent = Math.round(field.longFov) + '度';
@@ -95,15 +136,9 @@
       render();
     }
 
-    async function toggleScan() {
-      if (ui.scanning) { ui.scanning = false; render(); return; }
-      $('sScan').textContent = '準備中…';
-      try {
-        await field.loadDetector();
-        ui.scanning = true;
-      } catch (_) {
-        showToast('認識の読み込みができません。指で置いてください', 2400);
-      }
+    function toggleScan() {
+      if (scanner.state.phase === 'looking') scanner.finish();
+      else if (scanner.state.phase !== 'thinking') { ui.first = null; scanner.start(); }
       render();
     }
 
@@ -128,7 +163,8 @@
     $('sPlace').onclick = place;
     $('sScan').onclick = toggleScan;
     $('sUndo').onclick = () => { if (ui.first) ui.first = null; else field.undo(); refreshWalls(); render(); };
-    $('sClear').onclick = () => { ui.first = null; field.clear(); refreshWalls(); render(); };
+    $('sClear').onclick = () => { ui.first = null; field.clear(); scanner.state.result = null; scanner.state.note = ''; refreshWalls(); render(); };
+    document.querySelectorAll('#poseChips button').forEach(b => { b.onclick = () => { field.setPhoneHeight(+b.dataset.p); refreshWalls(); render(); }; });
     $('sAdjust').onclick = () => { $('adjustSheet').style.display = 'flex'; $('setupPanel').style.display = 'none'; render(); };
     $('aClose').onclick = () => { $('adjustSheet').style.display = 'none'; $('setupPanel').style.display = 'flex'; render(); };
     $('aLower').onclick = () => { field.setPhoneHeight(field.phoneHeight - 0.05); refreshWalls(); render(); };
@@ -155,7 +191,8 @@
     $('sBack').onclick = () => { close(); onCancel(); };
 
     function open(mode, opts) {
-      ui.active = true; ui.mode = mode; ui.guest = !!(opts && opts.guest); ui.first = null; ui.scanning = false; ui.calib = null;
+      ui.active = true; ui.mode = mode; ui.guest = !!(opts && opts.guest); ui.first = null; ui.calib = null;
+      scanner.state.note = '';
       ui.step = (mode === 'pvp' && !field.shared) ? 'alignA' : 'walls';
       document.body.classList.add('setup');
       $('setupPanel').style.display = 'flex';
@@ -165,7 +202,8 @@
       render();
     }
     function close() {
-      ui.active = false; ui.scanning = false; ui.calib = null;
+      ui.active = false; ui.calib = null;
+      if (scanner.state.phase !== 'done') scanner.cancel();
       document.body.classList.remove('setup');
       $('setupPanel').style.display = 'none';
       $('adjustSheet').style.display = 'none';
@@ -176,11 +214,7 @@
     function update(now, fps) {
       if (!ui.active) return;
       if (lastSensor !== field.sensorActive) { lastSensor = field.sensorActive; render(); }
-      if (ui.scanning && now - ui.lastScan > 500) {
-        ui.lastScan = now;
-        try { if (field.recognise(video)) { refreshWalls(); showToast('家具を壁にしました', 900); } }
-        catch (_) { ui.scanning = false; render(); }
-      }
+      scanner.update(now);
       const p = aim();
       firstDot.visible = !!ui.first;
       preview.visible = !!(ui.first && p && ui.step === 'walls');
@@ -191,11 +225,14 @@
       if (now - lastInfo > 250) {
         lastInfo = now;
         const dist = p ? Math.hypot(p[0] - field.camPos[0], p[2] - field.camPos[2]).toFixed(1) + 'm' : '—';
-        $('setupInfo').textContent = `壁 ${field.walls.length}枚 ・ 照準まで ${dist} ・ ${fps}fps`;
+        const fingers = field.walls.filter(w => w.src === 'finger').length;
+        const things = field.walls.filter(w => w.src === 'scan').length;
+        $('setupInfo').textContent = `${things ? `読み取り ${things}個` : '読み取り前'} ・ 指の壁 ${fingers}枚 ・ 照準まで ${dist} ・ ${fps}fps`;
+        drawMap();
       }
     }
 
-    return { open, close, update, stats, get active() { return ui.active; } };
+    return { open, close, update, stats, scanner, get active() { return ui.active; } };
   }
 
   g.MagicSetup = { createSetup, loadStats };

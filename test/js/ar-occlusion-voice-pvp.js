@@ -65,8 +65,9 @@
       return this.mode === 'ai' ? this.aiTerrain : this.virtualTerrain;
     }
 
-    // Walls registered on the real floor: { a:[x,z], b:[x,z], h }
-    setFieldWalls(walls, floorY) {
+    // Walls registered on the real floor: { a:[x,z], b:[x,z], h, t?, src }
+    // meshes: what the camera saw while scanning. They give the exact outline of furniture.
+    setFieldWalls(walls, floorY, meshes = []) {
       const THREE = this.THREE;
       if (!this.fieldGroup) { this.fieldGroup = new THREE.Group(); this.scene.add(this.fieldGroup); this.fieldTerrain = []; }
       this.fieldGroup.visible = this.mode === 'field';
@@ -76,19 +77,38 @@
         c.geometry.dispose(); c.material.dispose();
       }
       this.floorY = floorY;
-      const thick = 0.12;
+      this.room = this._roomFrom(walls.filter(w => w.src === 'boundary'));
+      for (const m of meshes) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
+        geo.setIndex(new THREE.BufferAttribute(m.index, 1));
+        const surface = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }));
+        surface.renderOrder = -2;
+        surface.frustumCulled = false;
+        this.fieldGroup.add(surface);
+      }
+      if (this.room) this.fieldGroup.add(this._floorLines(this.room, floorY));
       this.fieldTerrain = walls.map((w, i) => {
+        const thick = w.t || 0.12;
         const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1];
         const len = Math.hypot(dx, dz), yaw = Math.atan2(-dz, dx);
         const cx = (w.a[0] + w.b[0]) / 2, cz = (w.a[1] + w.b[1]) / 2, cy = floorY + w.h / 2;
         // Small axis-aligned pieces along the wall for walking around it
-        const n = Math.max(1, Math.ceil(len / 0.4)), rects = [];
+        const step = thick > 0.15 ? 0.6 : 0.4;
+        const n = Math.max(1, Math.ceil(len / step)), across = thick > 0.15 ? Math.ceil(thick / step) : 1, rects = [];
+        const side = [-dz / len * thick, dx / len * thick];
         for (let k = 0; k < n; k++) {
-          const x0 = w.a[0] + dx * k / n, x1 = w.a[0] + dx * (k + 1) / n;
-          const z0 = w.a[1] + dz * k / n, z1 = w.a[1] + dz * (k + 1) / n;
-          rects.push(new THREE.Box3(
-            new THREE.Vector3(Math.min(x0, x1) - thick / 2, floorY, Math.min(z0, z1) - thick / 2),
-            new THREE.Vector3(Math.max(x0, x1) + thick / 2, floorY + w.h, Math.max(z0, z1) + thick / 2)));
+          for (let j = 0; j < across; j++) {
+            const xs = [], zs = [];
+            for (const u of [k / n, (k + 1) / n]) {
+              for (const v of [j / across - 0.5, (j + 1) / across - 0.5]) {
+                xs.push(w.a[0] + dx * u + side[0] * v); zs.push(w.a[1] + dz * u + side[1] * v);
+              }
+            }
+            rects.push(new THREE.Box3(
+              new THREE.Vector3(Math.min(...xs), floorY, Math.min(...zs)),
+              new THREE.Vector3(Math.max(...xs), floorY + w.h, Math.max(...zs))));
+          }
         }
         const box = rects[0].clone(); rects.forEach(r => box.union(r));
         const geo = new THREE.BoxGeometry(len, w.h, thick);
@@ -96,16 +116,58 @@
           ? { color: 0x5a6b8c, transparent: true, opacity: 0.55 }
           : { colorWrite: false, depthWrite: true }));
         mesh.position.set(cx, cy, cz); mesh.rotation.y = yaw; mesh.renderOrder = -1;
-        const wire = new THREE.LineSegments(new THREE.EdgesGeometry(geo),
-          new THREE.LineBasicMaterial({ color: w.src === 'ai' ? 0x86f5c2 : 0x56d8ff, transparent: true, opacity: 0.5 }));
+        // The scanned surfaces hide things far more exactly than the boxes, and the outer walls are only for physics.
+        if (w.src === 'boundary' || (w.src === 'scan' && meshes.length)) mesh.visible = false;
+        // Scanned things get thin lines only: their footprint, and a lid on furniture low enough to hide behind.
+        let outline = null;
+        if (w.src === 'scan') {
+          const x = len / 2, z = thick / 2, ys = w.h < 1.2 ? [-w.h / 2, w.h / 2] : [-w.h / 2], p = [];
+          for (const y of ys) p.push(-x, y, -z, x, y, -z, x, y, -z, x, y, z, x, y, z, -x, y, z, -x, y, z, -x, y, -z);
+          outline = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+        }
+        const wire = new THREE.LineSegments(outline || new THREE.EdgesGeometry(geo),
+          new THREE.LineBasicMaterial({ color: w.src === 'finger' || w.src === 'virtual' ? 0x56d8ff : 0x86f5c2, transparent: true,
+            opacity: w.src === 'scan' ? 0.3 : 0.5, depthWrite: false }));
         wire.position.copy(mesh.position); wire.rotation.y = yaw; wire.renderOrder = 3;
+        if (w.src === 'boundary') wire.visible = false;
         this.fieldGroup.add(mesh, wire);
         return {
-          id: 'field-' + i, type: 'wall', label: w.h < 1 ? '机' : '壁', box, rects, mesh, wire,
+          id: 'field-' + i, type: 'wall', src: w.src, label: w.h < 1 ? (w.src === 'scan' ? '家具' : '机') : '壁', box, rects, mesh, wire,
           obb: { c: new THREE.Vector3(cx, cy, cz), yaw, half: new THREE.Vector3(len / 2, w.h / 2, thick / 2) },
           cx, cz, hw: (box.max.x - box.min.x) / 2, hh: w.h / 2, hd: (box.max.z - box.min.z) / 2
         };
       });
+    }
+
+    // The room as a rectangle in its own axes, read back from the four outer walls.
+    _roomFrom(outer) {
+      if (outer.length !== 4) return null;
+      const w = outer[0], len = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
+      const u = [(w.b[0] - w.a[0]) / len, (w.b[1] - w.a[1]) / len], v = [-u[1], u[0]];
+      const mids = outer.map(o => [(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2]);
+      const us = mids.map(p => p[0] * u[0] + p[1] * u[1]), vs = mids.map(p => p[0] * v[0] + p[1] * v[1]);
+      return { u, v, minU: Math.min(...us), maxU: Math.max(...us), minV: Math.min(...vs), maxV: Math.max(...vs) };
+    }
+
+    clampToRoom(pos, margin) {
+      const r = this.room;
+      if (!r || this.mode !== 'field') return;
+      const fit = (x, lo, hi) => (hi - lo < margin * 2 ? (lo + hi) / 2 : Math.max(lo + margin, Math.min(hi - margin, x)));
+      const a = fit(pos.x * r.u[0] + pos.z * r.u[1], r.minU, r.maxU), b = fit(pos.x * r.v[0] + pos.z * r.v[1], r.minV, r.maxV);
+      pos.x = r.u[0] * a + r.v[0] * b;
+      pos.z = r.u[1] * a + r.v[1] * b;
+    }
+
+    // Faint lines on the real floor: they show how deep the room is.
+    _floorLines(r, floorY) {
+      const THREE = this.THREE, pts = [];
+      const at = (a, b) => new THREE.Vector3(r.u[0] * a + r.v[0] * b, floorY + 0.006, r.u[1] * a + r.v[1] * b);
+      for (let a = r.minU; a < r.maxU + 0.01; a += 0.5) pts.push(at(a, r.minV), at(a, r.maxV));
+      for (let b = r.minV; b < r.maxV + 0.01; b += 0.5) pts.push(at(r.minU, b), at(r.maxU, b));
+      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({ color: 0x56d8ff, transparent: true, opacity: 0.16, depthWrite: false }));
+      lines.renderOrder = 2;
+      return lines;
     }
 
     // Distance along the ray to a terrain item, or null. Rotated walls are tested in their own frame.
@@ -443,6 +505,7 @@
     resolveXZCollision(pos, radius, bounds = { minX: -6.8, maxX: 6.8, minZ: -9.2, maxZ: 6.2 }) {
       pos.x = Math.max(bounds.minX, Math.min(bounds.maxX, pos.x));
       pos.z = Math.max(bounds.minZ, Math.min(bounds.maxZ, pos.z));
+      this.clampToRoom(pos, Math.min(radius, 0.4));
       for (const box of this.getFootprints()) {
         const minX = box.min.x - radius;
         const maxX = box.max.x + radius;
@@ -462,16 +525,37 @@
       }
       pos.x = Math.max(bounds.minX, Math.min(bounds.maxX, pos.x));
       pos.z = Math.max(bounds.minZ, Math.min(bounds.maxZ, pos.z));
+      // Being pushed out of furniture must not push anyone through the room's walls.
+      this.clampToRoom(pos, Math.min(radius, 0.4));
     }
 
+    // What one cannot walk through. The outer walls are handled by clampToRoom.
     getFootprints() {
-      return this.getActiveTerrain().flatMap(it => it.rects || [it.box]);
+      return this.getActiveTerrain().filter(it => it.src !== 'boundary' && !(it.src === 'scan' && it.hh < 0.15)).flatMap(it => it.rects || [it.box]);
     }
 
     // Next waypoint toward the nearest reachable spot that can see the player.
     // Visibility graph over the corners of the inflated obstacle footprints + Dijkstra.
     planFlankRoute(enemyPos, playerPos, radius = 0.58, bounds = { minX: -6.8, maxX: 6.8, minZ: -9.2, maxZ: 6.2 }) {
       const THREE = this.THREE;
+      // A scanned room has too many pieces for the corner graph: head for a free spot with a clear view.
+      if (this.mode === 'field' && this.room) {
+        const to = playerPos.clone().add(new THREE.Vector3(0, -0.22, 0));
+        let goal = null, best = Infinity;
+        for (const ring of [1.2, 1.8, 2.6]) {
+          for (let i = 0; i < 12; i++) {
+            const a = i / 12 * Math.PI * 2;
+            const spot = new THREE.Vector3(playerPos.x + Math.sin(a) * ring, enemyPos.y, playerPos.z + Math.cos(a) * ring);
+            const moved = spot.clone();
+            this.resolveXZCollision(moved, radius);
+            const d = moved.distanceTo(enemyPos);
+            if (moved.distanceTo(spot) > 0.05 || d >= best) continue;
+            if (this.checkLineBlocked(new THREE.Vector3(spot.x, enemyPos.y + 0.4, spot.z), to).blocked) continue;
+            goal = spot; best = d;
+          }
+        }
+        return goal ? { next: goal, goal } : null;
+      }
       const rects = this.getFootprints().map(box => ({
         x0: box.min.x - radius, x1: box.max.x + radius,
         z0: box.min.z - radius, z1: box.max.z + radius
@@ -536,7 +620,7 @@
     getCoverPositions(playerPos) {
       const THREE = this.THREE;
       const origin = playerPos || new THREE.Vector3(0, 0, 1.2);
-      return this.getActiveTerrain().map(item => {
+      return this.getActiveTerrain().filter(item => item.src !== 'boundary').map(item => {
         const away = new THREE.Vector3(item.cx - origin.x, 0, item.cz - origin.z);
         if (away.lengthSq() < 0.01) away.set(0, 0, -1);
         away.normalize();

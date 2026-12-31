@@ -19,8 +19,7 @@
       this.dragYaw = 0;
       this.shared = null;      // { length } once both players pressed the same two floor points
       this.accelPeaks = [];
-      this.detector = null;
-      this.pendingSeen = [];
+      this.scanMeshes = [];    // what the camera saw, used to hide things behind furniture
       this._listening = false;
     }
 
@@ -81,15 +80,25 @@
       this.walls.push({ a: [a[0], a[2]], b: [b[0], b[2]], h: typeof kind === 'number' ? kind : HEIGHTS[kind].h, src: src || 'finger' });
       return true;
     }
-    undo() { return !!this.walls.pop(); }
-    clear() { this.walls = []; this.pendingSeen = []; }
+    // Undo takes back the last wall placed by finger; a scan is removed with clear().
+    undo() {
+      for (let i = this.walls.length - 1; i >= 0; i--) if (this.walls[i].src === 'finger') { this.walls.splice(i, 1); return true; }
+      return false;
+    }
+    clear() { this.walls = []; this.scanMeshes = []; }
 
     // Every distance on the floor scales with the assumed phone height.
     setPhoneHeight(h) {
       h = Math.max(0.6, Math.min(2.0, h));
       const k = h / this.phoneHeight;
       const s = p => [this.camPos[0] + (p[0] - this.camPos[0]) * k, this.camPos[2] + (p[1] - this.camPos[2]) * k];
-      this.walls.forEach(w => { w.a = s(w.a); w.b = s(w.b); });
+      this.walls.forEach(w => {
+        w.a = s(w.a); w.b = s(w.b);
+        if (w.src === 'scan') { w.h *= k; w.t *= k; }
+      });
+      this.scanMeshes.forEach(m => {
+        for (let i = 0; i < m.pos.length; i++) m.pos[i] = this.camPos[i % 3] + (m.pos[i] - this.camPos[i % 3]) * k;
+      });
       if (this.shared) this.shared.length *= k;
       this.phoneHeight = Math.round(h * 100) / 100;
       this.save();
@@ -101,55 +110,13 @@
       if (fr.length < 0.4) return false;
       const conv = p => { const r = G.toFrame([p[0], 0, p[1]], fr); return [r[0], r[2]]; };
       this.walls.forEach(w => { w.a = conv(w.a); w.b = conv(w.b); });
+      this.scanMeshes.forEach(m => {
+        for (let i = 0; i < m.pos.length; i += 3) m.pos.set(G.toFrame([m.pos[i], m.pos[i + 1], m.pos[i + 2]], fr), i);
+      });
       this.camPos = G.toFrame(this.camPos, fr);
       this.yawOffset = (this.yawOffset || 0) - fr.theta;
       this.shared = { length: fr.length };
       return true;
-    }
-
-    // --- Furniture recognition before play ---
-    async loadDetector() {
-      if (this.detector) return true;
-      const mod = await import(VISION + '/vision_bundle.mjs');
-      const files = await mod.FilesetResolver.forVisionTasks(VISION + '/wasm');
-      this.detector = await mod.ObjectDetector.createFromOptions(files, {
-        baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite' },
-        scoreThreshold: 0.4, maxResults: 6, runningMode: 'IMAGE'
-      });
-      return true;
-    }
-    // Turns recognised boxes into walls standing on the floor. Returns how many were added.
-    recognise(video) {
-      if (!this.detector || video.readyState < 2) return 0;
-      return this.addDetections(this.detector.detect(video).detections || [], video);
-    }
-    addDetections(detections, video) {
-      const vw = video.videoWidth, vh = video.videoHeight, cw = g.innerWidth, ch = g.innerHeight;
-      const scale = Math.max(cw / vw, ch / vh);
-      const toScreen = (x, y) => [cw / 2 + (x - vw / 2) * scale, ch / 2 + (y - vh / 2) * scale];
-      let added = 0;
-      for (const det of detections) {
-        const bb = det.boundingBox, name = det.categories && det.categories[0] && det.categories[0].categoryName;
-        if (!bb || name === 'person' || bb.width < vw * 0.1) continue;
-        // The foot and both sides must be inside the frame, otherwise the floor point is wrong.
-        if (bb.originY + bb.height > vh * 0.97 || bb.originX < vw * 0.02 || bb.originX + bb.width > vw * 0.98) continue;
-        const foot = bb.originY + bb.height;
-        const a = this.floorAt(...toScreen(bb.originX, foot), video);
-        const b = this.floorAt(...toScreen(bb.originX + bb.width, foot), video);
-        const top = this.dirFromScreen(...toScreen(bb.originX + bb.width / 2, bb.originY), video);
-        if (!a || !b || !top) continue;
-        const mid = [(a[0] + b[0]) / 2, (a[2] + b[2]) / 2];
-        const dist = Math.hypot(mid[0] - this.camPos[0], mid[1] - this.camPos[2]);
-        const horiz = Math.hypot(top[0], top[2]);
-        if (dist > 7 || horiz < 0.1) continue;
-        const h = Math.max(0.4, Math.min(2.4, this.camPos[1] + top[1] / horiz * dist - this.floorY));
-        if (this.walls.some(w => Math.hypot((w.a[0] + w.b[0]) / 2 - mid[0], (w.a[1] + w.b[1]) / 2 - mid[1]) < 0.6)) continue;
-        // Two sightings at the same place before it becomes a wall.
-        const seen = this.pendingSeen.find(p => Math.hypot(p[0] - mid[0], p[1] - mid[1]) < 0.4);
-        if (!seen) { this.pendingSeen.push(mid); continue; }
-        if (this.addWall(a, b, h, 'ai')) added++;
-      }
-      return added;
     }
   }
 

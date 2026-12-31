@@ -225,8 +225,10 @@
       } else if (msg.type === 'field') {
         if (Array.isArray(msg.walls) && Number.isFinite(msg.ab)) {
           const pair = v => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite);
-          const walls = msg.walls.slice(0, 40).filter(w => w && pair(w.a) && pair(w.b))
-            .map(w => ({ a: w.a.map(x => num(x, -30, 30)), b: w.b.map(x => num(x, -30, 30)), h: num(w.h, 0.3, 3, 1.1), src: 'finger' }));
+          const kinds = ['scan', 'boundary', 'finger'];
+          const walls = msg.walls.slice(0, 90).filter(w => w && pair(w.a) && pair(w.b))
+            .map(w => ({ a: w.a.map(x => num(x, -30, 30)), b: w.b.map(x => num(x, -30, 30)), h: num(w.h, 0.2, 3, 1.1),
+              t: num(w.t, 0.05, 8, 0.12), src: kinds.includes(w.src) ? w.src : 'finger' }));
           hooks.onField({ ab: num(msg.ab, 0.3, 30, 2), walls });
         }
       } else if (msg.type === 'start') {
