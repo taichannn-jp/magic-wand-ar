@@ -1,21 +1,67 @@
 (function (global) {
   'use strict';
 
-  // --- 1. AR Object-Recognition Occlusion + Virtual Monolith Fallback ---
+  // --- 1. AR Terrain & Object-Recognition Occlusion + Virtual Terrain Fallback ---
   class OcclusionManager {
-    constructor(THREE, scene, virtualBarriers) {
+    constructor(THREE, scene, virtualBarriers, floorY = -1.65) {
       this.THREE = THREE;
       this.scene = scene;
       this.virtualBarriers = virtualBarriers;
+      this.floorY = floorY;
+      this.baseFloorY = floorY;
       this.mode = 'virtual'; // 'ai' | 'virtual'
       this.detector = null;
       this.aiInitializing = false;
-      this.aiBoxes = []; // { xMin, yMin, xMax, yMax, label, mesh, wire } in NDC [-1, 1]
+      this.aiTerrain = []; // { id, type, label, box, cx, cz, hw, hh, hd, mesh, wire, seenAt }
+      this.virtualTerrain = this._buildVirtualTerrain(virtualBarriers);
       this.aiGroup = new THREE.Group();
       this.scene.add(this.aiGroup);
+      this.aiFloorMesh = this._createAIFloorVisual();
+      this.aiGroup.add(this.aiFloorMesh);
       this.lastDetectAt = 0;
       this.onStatusChange = null;
-      this.setMode('virtual', '仮想障壁');
+      this._probeCanvas = document.createElement('canvas');
+      this._probeCanvas.width = 64;
+      this._probeCanvas.height = 48;
+      this._probeCtx = this._probeCanvas.getContext('2d', { willReadFrequently: true });
+      this.setMode('virtual', '仮想地形');
+    }
+
+    _buildVirtualTerrain(barriers) {
+      const THREE = this.THREE;
+      return barriers.map(b => {
+        const hw = b.userData.width * 0.5;
+        const hh = b.userData.height * 0.5;
+        const hd = b.userData.depth * 0.5;
+        const box = new THREE.Box3(
+          new THREE.Vector3(b.position.x - hw, b.position.y - hh, b.position.z - hd),
+          new THREE.Vector3(b.position.x + hw, b.position.y + hh, b.position.z + hd)
+        );
+        return {
+          id: b.userData.id,
+          type: b.userData.type || 'obstacle',
+          label: b.userData.label || '石柱',
+          box,
+          cx: b.position.x,
+          cz: b.position.z,
+          hw, hh, hd,
+          mesh: b
+        };
+      });
+    }
+
+    _createAIFloorVisual() {
+      const THREE = this.THREE;
+      const grid = new THREE.GridHelper(18, 18, 0x56d8ff, 0x2b6a8a);
+      grid.position.y = this.floorY + 0.01;
+      grid.material.transparent = true;
+      grid.material.opacity = 0.22;
+      grid.renderOrder = 1;
+      return grid;
+    }
+
+    getActiveTerrain() {
+      return this.mode === 'ai' ? this.aiTerrain : this.virtualTerrain;
     }
 
     setMode(mode, detail) {
@@ -23,17 +69,18 @@
       const useVirtual = mode === 'virtual';
       this.virtualBarriers.forEach(b => { b.visible = useVirtual; });
       this.aiGroup.visible = !useVirtual;
+      if (useVirtual) this.floorY = this.baseFloorY;
       if (this.onStatusChange) this.onStatusChange(mode, detail);
     }
 
     async tryEnableAI(videoEl) {
       if (this.detector || this.aiInitializing) return;
       if (!videoEl || !videoEl.srcObject) {
-        this.setMode('virtual', '仮想障壁（カメラなし）');
+        this.setMode('virtual', '仮想地形（映像なし）');
         return;
       }
       this.aiInitializing = true;
-      this.setMode('virtual', 'AI認識読込中…');
+      this.setMode('virtual', '空間読込中…');
       try {
         const mod = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs');
         const vision = await mod.FilesetResolver.forVisionTasks(
@@ -44,42 +91,102 @@
             modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
             delegate: 'GPU'
           },
-          scoreThreshold: 0.42,
-          maxResults: 4,
+          scoreThreshold: 0.38,
+          maxResults: 6,
           runningMode: 'VIDEO'
         });
-        this.setMode('ai', 'AI物体認識');
+        this.setMode('ai', '実空間認識');
       } catch (err) {
         this.detector = null;
-        this.setMode('virtual', '仮想障壁（AI不可）');
+        this.setMode('virtual', '仮想地形（自動補完）');
       } finally {
         this.aiInitializing = false;
       }
     }
 
-    update(nowMs, videoEl, camera) {
+    update(nowMs, videoEl, camera, anchor = camera.position) {
       if (this.mode !== 'ai' || !this.detector || !videoEl || videoEl.readyState < 2) return;
       if (nowMs - this.lastDetectAt < 140) return;
       this.lastDetectAt = nowMs;
 
       try {
         const res = this.detector.detectForVideo(videoEl, nowMs);
-        this.syncDetections(res && res.detections ? res.detections : [], videoEl, camera);
+        const wallHints = this.analyzeFloorAndWalls(videoEl);
+        this.syncDetections(res && res.detections ? res.detections : [], wallHints, videoEl, camera, nowMs, anchor);
       } catch (_) {
-        this.setMode('virtual', '仮想障壁（認識エラー）');
+        this.setMode('virtual', '仮想地形（自動補完）');
       }
     }
 
-    syncDetections(detections, videoEl, camera) {
+    // Estimate floor horizon shift & vertical wall bands from camera frame
+    analyzeFloorAndWalls(videoEl) {
+      const w = 64, h = 48;
+      const ctx = this._probeCtx;
+      if (!ctx) return { floorShift: 0, walls: [] };
+      try {
+        ctx.drawImage(videoEl, 0, 0, w, h);
+      } catch (_) {
+        return { floorShift: 0, walls: [] };
+      }
+      const data = ctx.getImageData(0, 0, w, h).data;
+      // Row-wise horizontal edge vs vertical smoothness to estimate floor plane height
+      let bestRow = Math.floor(h * 0.62);
+      let bestContrast = 0;
+      for (let y = Math.floor(h * 0.45); y < Math.floor(h * 0.85); y++) {
+        let rowDiff = 0;
+        for (let x = 2; x < w - 2; x += 2) {
+          const i1 = ((y - 1) * w + x) * 4;
+          const i2 = ((y + 1) * w + x) * 4;
+          const l1 = data[i1] * 0.3 + data[i1 + 1] * 0.59 + data[i1 + 2] * 0.11;
+          const l2 = data[i2] * 0.3 + data[i2 + 1] * 0.59 + data[i2 + 2] * 0.11;
+          rowDiff += Math.abs(l1 - l2);
+        }
+        if (rowDiff > bestContrast) {
+          bestContrast = rowDiff;
+          bestRow = y;
+        }
+      }
+      const horizonNorm = bestRow / h;
+      const floorShift = this.THREE.MathUtils.clamp((0.62 - horizonNorm) * 0.7, -0.35, 0.35);
+
+      // Detect large vertical low-variance wall columns on left/right thirds
+      const walls = [];
+      const checkRegion = (xStart, xEnd, side) => {
+        let edgeSum = 0, count = 0;
+        for (let y = 6; y < Math.floor(h * 0.68); y += 2) {
+          for (let x = xStart; x < xEnd; x += 2) {
+            const idx = (y * w + x) * 4;
+            const rIdx = (y * w + Math.min(w - 1, x + 2)) * 4;
+            edgeSum += Math.abs(data[idx] - data[rIdx]) + Math.abs(data[idx + 1] - data[rIdx + 1]);
+            count++;
+          }
+        }
+        // Strong uniform wall region bounded by a vertical edge near inner boundary
+        const avgVar = count > 0 ? edgeSum / count : 99;
+        if (avgVar < 14 && bestContrast > 240) {
+          walls.push(side);
+        }
+      };
+      checkRegion(2, 18, -1);
+      checkRegion(w - 18, w - 2, 1);
+      return { floorShift, walls };
+    }
+
+    syncDetections(detections, wallHints, videoEl, camera, nowMs, anchor = camera.position) {
       const THREE = this.THREE;
-      // Clear old meshes
-      while (this.aiGroup.children.length > 0) {
-        const c = this.aiGroup.children[0];
+      // Clear previous dynamic AI meshes (keep floor visual)
+      for (let i = this.aiGroup.children.length - 1; i >= 0; i--) {
+        const c = this.aiGroup.children[i];
+        if (c === this.aiFloorMesh) continue;
         this.aiGroup.remove(c);
         if (c.geometry) c.geometry.dispose();
         if (c.material) c.material.dispose();
       }
-      this.aiBoxes = [];
+
+      this.floorY = this.baseFloorY + (wallHints ? wallHints.floorShift : 0);
+      this.aiFloorMesh.position.y = this.floorY + 0.01;
+      this.aiFloorMesh.position.x = Math.round(camera.position.x);
+      this.aiFloorMesh.position.z = Math.round(camera.position.z);
 
       const vw = videoEl.videoWidth || 640;
       const vh = videoEl.videoHeight || 480;
@@ -87,128 +194,308 @@
       const ch = window.innerHeight || vh;
       const videoAspect = vw / vh;
       const viewAspect = cw / ch;
-      // Account for CSS object-fit: cover scaling/cropping
       let scaleX = 1, scaleY = 1;
-      if (videoAspect > viewAspect) {
-        scaleX = videoAspect / viewAspect;
-      } else {
-        scaleY = viewAspect / videoAspect;
-      }
-      const depth = 3.2;
-      const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * depth;
-      const halfW = halfH * camera.aspect;
+      if (videoAspect > viewAspect) scaleX = videoAspect / viewAspect;
+      else scaleY = viewAspect / videoAspect;
+
+      const freshItems = [];
+      const camForward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
 
       for (const det of detections) {
         const bb = det.boundingBox;
         if (!bb || bb.width < vw * 0.08 || bb.height < vh * 0.08) continue;
-        // Convert video pixel box to screen NDC [-1, 1] accounting for object-fit: cover
         const xMin = ((bb.originX / vw) * 2 - 1) * scaleX;
         const xMax = (((bb.originX + bb.width) / vw) * 2 - 1) * scaleX;
         const yMax = (1 - (bb.originY / vh) * 2) * scaleY;
         const yMin = (1 - ((bb.originY + bb.height) / vh) * 2) * scaleY;
         if (xMax < -1 || xMin > 1 || yMax < -1 || yMin > 1) continue;
-        const cx = (xMin + xMax) * 0.5;
-        const cy = (yMin + yMax) * 0.5;
-        const w = Math.max(0.25, (xMax - xMin) * halfW);
-        const h = Math.max(0.25, (yMax - yMin) * halfH);
 
-        // Depth-only invisible occluder plane in camera space
-        const planeGeo = new THREE.PlaneGeometry(w, h);
+        const cxNdc = (xMin + xMax) * 0.5;
+        const wFrac = Math.min(1.5, Math.max(0.15, (xMax - xMin) * 0.5));
+        const hFrac = Math.min(1.8, Math.max(0.15, (yMax - yMin) * 0.5));
+        const dist = THREE.MathUtils.clamp(2.4 / Math.max(0.22, hFrac), 2.0, 7.5);
+        const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * dist;
+        const halfW = halfH * camera.aspect;
+
+        const w3d = THREE.MathUtils.clamp(wFrac * halfW * 1.4, 0.7, 3.2);
+        const h3d = THREE.MathUtils.clamp(hFrac * halfH * 1.5, 1.1, 2.9);
+        const d3d = Math.min(1.1, Math.max(0.45, w3d * 0.45));
+
+        const worldCenter = anchor.clone()
+          .addScaledVector(camForward, dist)
+          .addScaledVector(camRight, cxNdc * halfW);
+        // Anchor obstacle/wall onto the floor plane
+        worldCenter.y = this.floorY + h3d * 0.5;
+
+        const isWall = w3d > 1.85 || h3d > 2.2;
+        const cat = det.categories && det.categories[0] ? det.categories[0].categoryName : '';
+        const label = isWall ? '実空間の壁' : (cat ? `障害物` : '障害物');
+
+        freshItems.push({
+          id: 'ai-' + freshItems.length,
+          type: isWall ? 'wall' : 'obstacle',
+          label,
+          center: worldCenter,
+          w: w3d, h: h3d, d: d3d,
+          seenAt: nowMs
+        });
+      }
+
+      // Add detected flanking room walls from luminance analysis if MediaPipe didn't place one there
+      if (wallHints && wallHints.walls && wallHints.walls.length > 0 && freshItems.length < 4) {
+        wallHints.walls.forEach((side) => {
+          const worldCenter = anchor.clone()
+            .addScaledVector(camForward, 3.6)
+            .addScaledVector(camRight, side * 2.1);
+          worldCenter.y = this.floorY + 1.35;
+          freshItems.push({
+            id: 'ai-wall-' + side,
+            type: 'wall',
+            label: '壁面',
+            center: worldCenter,
+            w: 1.8, h: 2.7, d: 0.5,
+            seenAt: nowMs
+          });
+        });
+      }
+
+      // Keep previous detections briefly (1.2s) if current frame had transient dropout
+      const kept = freshItems.length > 0
+        ? freshItems
+        : this.aiTerrain.filter(it => (nowMs - (it.seenAt || 0)) < 1200).map(it => ({
+            id: it.id,
+            type: it.type,
+            label: it.label,
+            center: new THREE.Vector3(it.cx, this.floorY + it.hh, it.cz),
+            w: it.hw * 2,
+            h: it.hh * 2,
+            d: it.hd * 2,
+            seenAt: it.seenAt
+          }));
+
+      this.aiTerrain = [];
+      for (const item of kept) {
+        const boxGeo = new THREE.BoxGeometry(item.w, item.h, item.d);
         const occluderMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true });
-        const plane = new THREE.Mesh(planeGeo, occluderMat);
-        const localPos = new THREE.Vector3(cx * halfW, cy * halfH, -depth);
-        plane.position.copy(localPos).applyMatrix4(camera.matrixWorld);
-        plane.quaternion.copy(camera.quaternion);
-        this.aiGroup.add(plane);
+        const mesh = new THREE.Mesh(boxGeo, occluderMat);
+        mesh.position.copy(item.center);
+        mesh.renderOrder = -1;
+        this.aiGroup.add(mesh);
 
         const wire = new THREE.LineSegments(
-          new THREE.EdgesGeometry(planeGeo),
-          new THREE.LineBasicMaterial({ color: 0x56d8ff, transparent: true, opacity: 0.45 })
+          new THREE.EdgesGeometry(boxGeo),
+          new THREE.LineBasicMaterial({ color: item.type === 'wall' ? 0x56d8ff : 0x86f5c2, transparent: true, opacity: 0.34 })
         );
-        wire.position.copy(plane.position);
-        wire.quaternion.copy(plane.quaternion);
+        wire.position.copy(item.center);
+        wire.renderOrder = 3;
         this.aiGroup.add(wire);
 
-        const label = det.categories && det.categories[0] ? det.categories[0].categoryName : '物体';
-        this.aiBoxes.push({ xMin, xMax, yMin, yMax, depth, label });
+        const hw = item.w * 0.5, hh = item.h * 0.5, hd = item.d * 0.5;
+        const box = new THREE.Box3(
+          new THREE.Vector3(item.center.x - hw, item.center.y - hh, item.center.z - hd),
+          new THREE.Vector3(item.center.x + hw, item.center.y + hh, item.center.z + hd)
+        );
+        this.aiTerrain.push({
+          id: item.id,
+          type: item.type,
+          label: item.label,
+          box,
+          cx: item.center.x,
+          cz: item.center.z,
+          hw, hh, hd,
+          mesh,
+          seenAt: item.seenAt
+        });
       }
     }
 
-    // Check if a projectile moving from prevPos -> nextPos collides with any barrier
-    checkProjectileHit(prevPos, nextPos, camera) {
+    // Check if a projectile moving from prevPos -> nextPos hits floor, wall, or obstacle
+    checkProjectileHit(prevPos, nextPos) {
       const THREE = this.THREE;
-      if (this.mode === 'virtual') {
-        for (const b of this.virtualBarriers) {
-          if (!b.visible) continue;
-          const hw = b.userData.width * 0.5 + 0.14;
-          const hh = b.userData.height * 0.5 + 0.14;
-          const hd = b.userData.depth * 0.5 + 0.14;
-          const cx = b.position.x, cy = b.position.y, cz = b.position.z;
-          // Sample 3 points along segment
-          for (let t = 0.25; t <= 1.0; t += 0.35) {
-            const px = prevPos.x + (nextPos.x - prevPos.x) * t;
-            const py = prevPos.y + (nextPos.y - prevPos.y) * t;
-            const pz = prevPos.z + (nextPos.z - prevPos.z) * t;
-            if (Math.abs(px - cx) <= hw && Math.abs(py - cy) <= hh && Math.abs(pz - cz) <= hd) {
-              b.userData.flashTimer = 0.35;
-              return { pos: new THREE.Vector3(px, py, pz), label: b.userData.label };
-            }
-          }
-        }
-        return null;
+      const floorLimit = this.floorY + 0.08;
+      if (nextPos.y <= floorLimit) {
+        const dy = prevPos.y - nextPos.y;
+        const t = dy > 0.0001 ? THREE.MathUtils.clamp((prevPos.y - floorLimit) / dy, 0, 1) : 1;
+        return {
+          pos: new THREE.Vector3(
+            prevPos.x + (nextPos.x - prevPos.x) * t,
+            floorLimit,
+            prevPos.z + (nextPos.z - prevPos.z) * t
+          ),
+          label: '床',
+          type: 'floor'
+        };
       }
+      const seg = nextPos.clone().sub(prevPos);
+      const segLen = seg.length();
+      if (segLen < 0.0001) return null;
+      const ray = new THREE.Ray(prevPos, seg.divideScalar(segLen));
+      const pad = 0.14;
+      const expanded = new THREE.Box3();
+      const hitPt = new THREE.Vector3();
 
-      // AI mode: project nextPos into camera space and check against detected NDC boxes
-      if (this.aiBoxes.length > 0) {
-        const camSpace = nextPos.clone().applyMatrix4(camera.matrixWorldInverse);
-        const ndc = nextPos.clone().project(camera);
-        for (const box of this.aiBoxes) {
-          if (ndc.x >= box.xMin && ndc.x <= box.xMax && ndc.y >= box.yMin && ndc.y <= box.yMax) {
-            if (-camSpace.z >= box.depth - 0.35) {
-              return { pos: nextPos.clone(), label: box.label };
-            }
-          }
+      for (const item of this.getActiveTerrain()) {
+        expanded.copy(item.box).expandByScalar(pad);
+        if (expanded.containsPoint(prevPos)) {
+          if (item.mesh && item.mesh.userData) item.mesh.userData.flashTimer = 0.35;
+          return { pos: prevPos.clone(), label: item.label, type: item.type, item };
+        }
+        const hit = ray.intersectBox(expanded, hitPt);
+        if (hit && hit.distanceTo(prevPos) <= segLen + 0.01) {
+          if (item.mesh && item.mesh.userData) item.mesh.userData.flashTimer = 0.35;
+          return { pos: hit.clone(), label: item.label, type: item.type, item };
         }
       }
       return null;
     }
 
-    // Check if an occlusion barrier sits between camera origin and world point
-    isPointOccluded(worldPos, camera) {
-      if (this.mode === 'virtual') {
-        const dir = worldPos.clone().sub(camera.position);
-        const dist = dir.length();
-        dir.normalize();
-        const ray = new this.THREE.Ray(camera.position, dir);
-        for (const b of this.virtualBarriers) {
-          if (!b.visible) continue;
-          const box = new this.THREE.Box3().setFromObject(b);
-          const hit = ray.intersectBox(box, new this.THREE.Vector3());
-          if (hit && hit.distanceTo(camera.position) < dist - 0.25) return true;
-        }
-        return false;
-      }
-      if (this.aiBoxes.length > 0) {
-        const ndc = worldPos.clone().project(camera);
-        const camSpace = worldPos.clone().applyMatrix4(camera.matrixWorldInverse);
-        for (const box of this.aiBoxes) {
-          if (ndc.x >= box.xMin && ndc.x <= box.xMax && ndc.y >= box.yMin && ndc.y <= box.yMax) {
-            if (-camSpace.z > box.depth) return true;
+    // Raycast between two 3D points against active walls and obstacles
+    checkLineBlocked(fromPos, toPos) {
+      const THREE = this.THREE;
+      const dir = toPos.clone().sub(fromPos);
+      const totalDist = dir.length();
+      if (totalDist < 0.05) return { blocked: false, blocker: null };
+      dir.divideScalar(totalDist);
+      const ray = new THREE.Ray(fromPos, dir);
+      const hitVec = new THREE.Vector3();
+      let closestDist = totalDist;
+      let closestItem = null;
+      let closestPoint = null;
+
+      for (const item of this.getActiveTerrain()) {
+        const hit = ray.intersectBox(item.box, hitVec);
+        if (hit) {
+          const d = hit.distanceTo(fromPos);
+          if (d > 0.18 && d < totalDist - 0.22 && d < closestDist) {
+            closestDist = d;
+            closestItem = item;
+            closestPoint = hit.clone();
           }
         }
       }
-      return false;
+      return closestItem
+        ? { blocked: true, blocker: closestItem, point: closestPoint, distance: closestDist }
+        : { blocked: false, blocker: null };
     }
 
-    getCoverPositions() {
-      if (this.mode === 'virtual') {
-        return this.virtualBarriers.map(b => {
-          const targetZ = b.position.z - 1.9;
-          const scale = targetZ / b.position.z;
-          return { x: b.position.x * scale, z: targetZ, peekX: b.position.x * scale * 0.45 };
-        });
+    isPointOccluded(worldPos, camera) {
+      return this.checkLineBlocked(camera.position, worldPos).blocked;
+    }
+
+    getCoverStatus(playerPos, enemyPos) {
+      const THREE = this.THREE;
+      const from = enemyPos.clone().add(new THREE.Vector3(0, 0.55, 0));
+      const to = playerPos.clone().add(new THREE.Vector3(0, -0.22, 0));
+      const res = this.checkLineBlocked(from, to);
+      return { inCover: res.blocked, blocker: res.blocker };
+    }
+
+    resolveXZCollision(pos, radius, bounds = { minX: -6.8, maxX: 6.8, minZ: -9.2, maxZ: 6.2 }) {
+      pos.x = Math.max(bounds.minX, Math.min(bounds.maxX, pos.x));
+      pos.z = Math.max(bounds.minZ, Math.min(bounds.maxZ, pos.z));
+      for (const item of this.getActiveTerrain()) {
+        const minX = item.box.min.x - radius;
+        const maxX = item.box.max.x + radius;
+        const minZ = item.box.min.z - radius;
+        const maxZ = item.box.max.z + radius;
+        if (pos.x > minX && pos.x < maxX && pos.z > minZ && pos.z < maxZ) {
+          const dLeft = Math.abs(pos.x - minX);
+          const dRight = Math.abs(maxX - pos.x);
+          const dBack = Math.abs(pos.z - minZ);
+          const dFront = Math.abs(maxZ - pos.z);
+          const m = Math.min(dLeft, dRight, dBack, dFront);
+          if (m === dLeft) pos.x = minX;
+          else if (m === dRight) pos.x = maxX;
+          else if (m === dBack) pos.z = minZ;
+          else pos.z = maxZ;
+        }
       }
-      return [];
+      pos.x = Math.max(bounds.minX, Math.min(bounds.maxX, pos.x));
+      pos.z = Math.max(bounds.minZ, Math.min(bounds.maxZ, pos.z));
+    }
+
+    // Next waypoint toward the nearest reachable spot that can see the player.
+    // Visibility graph over the corners of the inflated obstacle footprints + Dijkstra.
+    planFlankRoute(enemyPos, playerPos, radius = 0.58, bounds = { minX: -6.8, maxX: 6.8, minZ: -9.2, maxZ: 6.2 }) {
+      const THREE = this.THREE;
+      const rects = this.getActiveTerrain().map(it => ({
+        x0: it.box.min.x - radius, x1: it.box.max.x + radius,
+        z0: it.box.min.z - radius, z1: it.box.max.z + radius
+      }));
+      const inBounds = (x, z) => x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ;
+      const inside = (x, z) => rects.some(r => x > r.x0 + 0.01 && x < r.x1 - 0.01 && z > r.z0 + 0.01 && z < r.z1 - 0.01);
+      // Slab test: does the walking segment cross any footprint interior?
+      const crosses = (a, b) => rects.some(r => {
+        let t0 = 0, t1 = 1;
+        for (const [p, d, lo, hi] of [[a.x, b.x - a.x, r.x0 + 0.01, r.x1 - 0.01], [a.z, b.z - a.z, r.z0 + 0.01, r.z1 - 0.01]]) {
+          if (Math.abs(d) < 1e-6) { if (p <= lo || p >= hi) return false; continue; }
+          const u = (lo - p) / d, v = (hi - p) / d;
+          t0 = Math.max(t0, Math.min(u, v));
+          t1 = Math.min(t1, Math.max(u, v));
+          if (t0 >= t1) return false;
+        }
+        return true;
+      });
+
+      const nodes = [{ x: enemyPos.x, z: enemyPos.z }];
+      for (const r of rects) {
+        for (const x of [r.x0 - 0.04, r.x1 + 0.04]) {
+          for (const z of [r.z0 - 0.04, r.z1 + 0.04]) {
+            if (inBounds(x, z) && !inside(x, z)) nodes.push({ x, z });
+          }
+        }
+      }
+      const target = playerPos.clone().add(new THREE.Vector3(0, -0.22, 0));
+      for (const ring of [2.4, 3.6, 5.0]) {
+        for (let i = 0; i < 16; i++) {
+          const a = i / 16 * Math.PI * 2;
+          const x = playerPos.x + Math.sin(a) * ring, z = playerPos.z + Math.cos(a) * ring;
+          if (!inBounds(x, z) || inside(x, z)) continue;
+          if (this.checkLineBlocked(new THREE.Vector3(x, enemyPos.y + 0.52, z), target).blocked) continue;
+          nodes.push({ x, z, goal: true });
+        }
+      }
+
+      const cost = nodes.map(() => Infinity), prev = nodes.map(() => -1), done = nodes.map(() => false);
+      cost[0] = 0;
+      for (;;) {
+        let u = -1;
+        for (let i = 0; i < nodes.length; i++) if (!done[i] && cost[i] < Infinity && (u < 0 || cost[i] < cost[u])) u = i;
+        if (u < 0) return null;
+        if (nodes[u].goal) {
+          let first = u;
+          while (prev[first] > 0) first = prev[first];
+          return {
+            next: new THREE.Vector3(nodes[first].x, enemyPos.y, nodes[first].z),
+            goal: new THREE.Vector3(nodes[u].x, enemyPos.y, nodes[u].z)
+          };
+        }
+        done[u] = true;
+        for (let v = 1; v < nodes.length; v++) {
+          if (done[v]) continue;
+          const c = cost[u] + Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z);
+          if (c < cost[v] && !crosses(nodes[u], nodes[v])) { cost[v] = c; prev[v] = u; }
+        }
+      }
+    }
+
+    getCoverPositions(playerPos) {
+      const THREE = this.THREE;
+      const origin = playerPos || new THREE.Vector3(0, 0, 1.2);
+      return this.getActiveTerrain().map(item => {
+        const away = new THREE.Vector3(item.cx - origin.x, 0, item.cz - origin.z);
+        if (away.lengthSq() < 0.01) away.set(0, 0, -1);
+        away.normalize();
+        const perp = new THREE.Vector3(-away.z, 0, away.x);
+        const sideSign = item.cx >= 0 ? -1 : 1;
+        const coverDist = Math.max(item.hw, item.hd) + 1.15;
+        const cx = THREE.MathUtils.clamp(item.cx + away.x * coverDist, -6.0, 6.0);
+        const cz = THREE.MathUtils.clamp(item.cz + away.z * coverDist, -8.5, 5.0);
+        const peekX = THREE.MathUtils.clamp(cx + perp.x * sideSign * (item.hw + 0.95), -6.0, 6.0);
+        const peekZ = THREE.MathUtils.clamp(cz + perp.z * sideSign * (item.hw + 0.95), -8.5, 5.0);
+        return { x: cx, z: cz, peekX, peekZ };
+      });
     }
   }
 
@@ -234,8 +521,8 @@
         return;
       }
       if (!this.supported) {
-        this.unavailableReason = 'Web Speech API非対応端末';
-        this.updateStatus('unavailable', '音声認識不可（非対応端末）');
+        this.unavailableReason = '音声認識非対応端末';
+        this.updateStatus('unavailable', '音声認識非対応（練習モード切替可）');
         return;
       }
       if (this.active) return;
@@ -285,7 +572,7 @@
             // Normal silence, keep listening
           } else if (code === 'network') {
             this.active = false;
-            this.unavailableReason = '音声認識ネットワーク不可';
+            this.unavailableReason = '通信不可';
             this.updateStatus('unavailable', '音声認識不可(通信)・練習モード可');
           }
         };
@@ -366,7 +653,7 @@
     hostRoom() {
       this.destroy();
       if (typeof window.Peer === 'undefined') {
-        this.cb.onStatus && this.cb.onStatus('error', 'PeerJS読込失敗');
+        this.cb.onStatus && this.cb.onStatus('error', '通信機能の準備に失敗しました');
         return;
       }
       this.role = 'host';
@@ -382,8 +669,8 @@
         if (this.conn) { conn.close(); return; }
         this.attachConn(conn);
       });
-      peer.on('error', (err) => {
-        this.cb.onStatus && this.cb.onStatus('error', '接続エラー: ' + (err.type || err.message));
+      peer.on('error', () => {
+        this.cb.onStatus && this.cb.onStatus('error', '通信接続に失敗しました');
       });
     }
 
@@ -395,7 +682,7 @@
         return;
       }
       if (typeof window.Peer === 'undefined') {
-        this.cb.onStatus && this.cb.onStatus('error', 'PeerJS読込失敗');
+        this.cb.onStatus && this.cb.onStatus('error', '通信機能の準備に失敗しました');
         return;
       }
       this.role = 'guest';
@@ -408,8 +695,8 @@
         const conn = peer.connect('magicwandar-' + clean, { reliable: true });
         this.attachConn(conn);
       });
-      peer.on('error', (err) => {
-        this.cb.onStatus && this.cb.onStatus('error', '部屋が見つかりません (' + (err.type || '') + ')');
+      peer.on('error', () => {
+        this.cb.onStatus && this.cb.onStatus('error', '部屋が見つかりません');
       });
     }
 

@@ -459,6 +459,7 @@
       castOrb, castOrbMat,
       stoneMat, bronzeMat, coreMat, eyeMat, ringMat
     };
+    root.traverse((obj) => { if (obj.isMesh) obj.renderOrder = 2; });
     return root;
   }
 
@@ -535,6 +536,7 @@
       core: rTip, halo: mantle, runeDisc, shards: [],
       stoneMat: cloakMat, bronzeMat: trimMat, coreMat: maskGlow, eyeMat: maskGlow, ringMat: runeMat
     };
+    root.traverse((obj) => { if (obj.isMesh) obj.renderOrder = 2; });
     return root;
   }
 
@@ -624,6 +626,8 @@
     return wand;
   }
 
+  const FLOOR_Y = -1.65;
+
   function createFallbackArena(THREE, tex) {
     const group = new THREE.Group();
 
@@ -646,7 +650,7 @@
           gl_FragColor = vec4(col, 1.0);
         }`
     });
-    group.add(new THREE.Mesh(new THREE.SphereGeometry(42, 24, 16), skyMat));
+    group.add(new THREE.Mesh(new THREE.SphereGeometry(48, 24, 16), skyMat));
 
     // Starfield
     const starCount = 260;
@@ -654,7 +658,7 @@
     for (let i = 0; i < starCount; i++) {
       const th = Math.random() * Math.PI * 2;
       const ph = Math.acos(Math.random() * 0.85 + 0.1);
-      const r = 34;
+      const r = 38;
       starPos[i * 3] = r * Math.sin(ph) * Math.cos(th);
       starPos[i * 3 + 1] = r * Math.cos(ph);
       starPos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
@@ -671,26 +675,26 @@
       metalness: 0.1,
       color: 0x262e42
     });
-    tex.stoneMap.repeat.set(6, 6);
-    tex.stoneNormal.repeat.set(6, 6);
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(24, 48), floorMat);
+    tex.stoneMap.repeat.set(8, 8);
+    tex.stoneNormal.repeat.set(8, 8);
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 48), floorMat);
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -1.65;
+    floor.position.y = FLOOR_Y;
     group.add(floor);
 
     const arenaRune = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.2, 7.2),
+      new THREE.PlaneGeometry(8.4, 8.4),
       new THREE.MeshBasicMaterial({
         map: tex.runeMap,
         color: 0x4b74c9,
         transparent: true,
-        opacity: 0.25,
+        opacity: 0.24,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       })
     );
     arenaRune.rotation.x = -Math.PI / 2;
-    arenaRune.position.set(0, -1.63, -5.2);
+    arenaRune.position.set(0, FLOOR_Y + 0.02, -3.2);
     group.add(arenaRune);
 
     // Distant ruined stone columns around perimeter
@@ -701,12 +705,12 @@
       metalness: 0.12,
       color: 0x3b445e
     });
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + 0.2;
-      const dist = 11.5;
-      const h = 3.6 + (i % 3) * 1.1;
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.50, h, 8), colMat);
-      col.position.set(Math.cos(a) * dist, -1.65 + h / 2, Math.sin(a) * dist - 4.0);
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.2;
+      const dist = 14.2;
+      const h = 3.8 + (i % 3) * 1.1;
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.54, h, 8), colMat);
+      col.position.set(Math.cos(a) * dist, FLOOR_Y + h / 2, Math.sin(a) * dist - 2.5);
       group.add(col);
     }
 
@@ -724,31 +728,44 @@
       color: 0x3b4768,
       envMapIntensity: 1.25
     });
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: tex.stoneMap,
+      normalMap: tex.stoneNormal,
+      roughnessMap: tex.stoneRough,
+      roughness: 0.78,
+      metalness: 0.20,
+      color: 0x2e3752,
+      envMapIntensity: 1.15
+    });
 
     const configs = [
-      { x: -0.82, y: -0.46, z: -3.4, w: 0.56, h: 1.48, d: 0.34 },
-      { x: 0.86, y: -0.52, z: -3.7, w: 0.58, h: 1.36, d: 0.34 }
+      { type: 'obstacle', label: '魔導岩', x: -1.15, z: -1.55, w: 0.96, h: 1.85, d: 0.56 },
+      { type: 'obstacle', label: '魔導岩', x: 1.20, z: -1.85, w: 0.96, h: 1.85, d: 0.56 },
+      { type: 'wall', label: '石壁', x: -2.75, z: -4.40, w: 2.20, h: 2.75, d: 0.48 },
+      { type: 'wall', label: '石壁', x: 2.75, z: -4.40, w: 2.20, h: 2.75, d: 0.48 },
+      { type: 'wall', label: '遺跡壁', x: 0.00, z: -6.90, w: 1.75, h: 2.45, d: 0.52 }
     ];
 
     configs.forEach((cfg, idx) => {
       const grp = new THREE.Group();
-      grp.position.set(cfg.x, cfg.y, cfg.z);
+      grp.position.set(cfg.x, FLOOR_Y + cfg.h * 0.5, cfg.z);
 
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(cfg.w, cfg.h, cfg.d), stoneMat);
-      grp.add(pillar);
+      const mat = cfg.type === 'wall' ? wallMat : stoneMat;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(cfg.w, cfg.h, cfg.d), mat);
+      grp.add(body);
 
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(cfg.w + 0.08, 0.11, cfg.d + 0.08), stoneMat);
-      cap.position.y = cfg.h / 2 + 0.055;
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(cfg.w + 0.08, 0.12, cfg.d + 0.08), mat);
+      cap.position.y = cfg.h / 2 + 0.02;
       grp.add(cap);
 
-      const base = new THREE.Mesh(new THREE.BoxGeometry(cfg.w + 0.10, 0.12, cfg.d + 0.10), stoneMat);
-      base.position.y = -cfg.h / 2 - 0.06;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(cfg.w + 0.12, 0.14, cfg.d + 0.12), mat);
+      base.position.y = -cfg.h / 2 + 0.07;
       grp.add(base);
 
       const edgeMat = new THREE.MeshBasicMaterial({
-        color: 0x5cc8ff,
+        color: cfg.type === 'wall' ? 0x62a8ff : 0x5cc8ff,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.38,
         blending: THREE.AdditiveBlending
       });
       const wire = new THREE.LineSegments(
@@ -757,13 +774,14 @@
       );
       grp.add(wire);
 
+      const runeSize = Math.min(cfg.w, cfg.h) * 0.58;
       const runeFace = new THREE.Mesh(
-        new THREE.PlaneGeometry(cfg.w * 0.78, cfg.w * 0.78),
+        new THREE.PlaneGeometry(runeSize, runeSize),
         new THREE.MeshBasicMaterial({
           map: tex.runeMap,
           color: 0x62d4ff,
           transparent: true,
-          opacity: 0.38,
+          opacity: 0.32,
           blending: THREE.AdditiveBlending,
           depthWrite: false
         })
@@ -773,10 +791,11 @@
 
       grp.userData = {
         id: 'virtual-' + idx,
+        type: cfg.type,
         width: cfg.w,
         height: cfg.h,
         depth: cfg.d,
-        label: '魔導障壁',
+        label: cfg.label,
         edgeMat,
         flashTimer: 0
       };
@@ -785,13 +804,106 @@
     return barriers;
   }
 
+  // --- Blender GLB models (assets/golem.glb, assets/wand.glb) ---
+  // Procedural models stay as the instant/offline fallback; when the GLB
+  // loads, its meshes replace the procedural body inside the same root so
+  // gameplay code (parts animation, distance/hit judgement) is untouched.
+  function attachGLBModels(THREE, GLTFLoader, golem, wand, onWandLoaded) {
+    const loader = new GLTFLoader();
+    const done = { golem: false, wand: false };
+    golem.userData.glbLoaded = false;
+    wand.userData.glbLoaded = false;
+
+    // Published build ships GLBs as base64 text (assets/*.glb.b64) because
+    // the GitHub connector push is UTF-8 only; try the binary first, then decode.
+    function loadGLB(url, onLoad, onErr) {
+      loader.load(url, onLoad, undefined, () => {
+        fetch(url + '.b64').then((r) => {
+          if (!r.ok) throw new Error(r.status);
+          return r.text();
+        }).then((b64) => {
+          const bin = atob(b64.replace(/\s/g, ''));
+          const buf = new ArrayBuffer(bin.length);
+          const view = new Uint8Array(buf);
+          for (let i = 0; i < bin.length; i++) view[i] = bin.charCodeAt(i);
+          loader.parse(buf, '', onLoad, onErr);
+        }).catch(onErr);
+      });
+    }
+
+    loadGLB('assets/golem.glb', (gltf) => {
+      const model = gltf.scene;
+      model.scale.setScalar(1.05);
+      model.position.y = -0.20;
+      const parts = golem.userData.parts;
+      // drop procedural body meshes, keep cast orb / rune disc / shards (FX)
+      [...parts.bodyGroup.children].forEach((c) => {
+        if (c !== parts.castOrb) parts.bodyGroup.remove(c);
+      });
+      parts.bodyGroup.add(model);
+      const byName = {};
+      model.traverse((o) => {
+        if (o.name) byName[o.name] = o;
+        if (o.isMesh) {
+          o.renderOrder = 2;
+          if (o.material) {
+            o.material.envMapIntensity = 1.1;
+            // baked base color reads pale under scene lights; tint down
+            if (o.material.name === 'ObsidianStone') o.material.color.setHex(0x5d6678);
+            if (o.material.name === 'AntiqueBronze') o.material.color.setHex(0xb08d57);
+          }
+        }
+      });
+      if (byName.Arm_L) parts.leftArm = byName.Arm_L;
+      if (byName.Arm_R) parts.rightArm = byName.Arm_R;
+      if (byName.Head) parts.headGroup = byName.Head;
+      if (byName.CoreCrystal) {
+        byName.CoreCrystal.position.z += 0.40; // sit on chest front, not inside torso
+        byName.CoreCrystal.scale.setScalar(0.55);
+        parts.core = byName.CoreCrystal;
+        parts.coreMat = byName.CoreCrystal.material;
+      }
+      if (byName.ArcaneHalo) parts.halo = byName.ArcaneHalo;
+      if (byName.Eye_L) parts.eyeMat = byName.Eye_L.material;
+      if (byName.TorsoArmor) parts.stoneMat = byName.TorsoArmor.material;
+      if (byName.Pauldron_L) parts.bronzeMat = byName.Pauldron_L.material;
+      golem.userData.glbLoaded = true;
+      done.golem = true;
+    }, (err) => console.warn('golem GLB load failed, procedural fallback kept', err));
+
+    loadGLB('assets/wand.glb', (gltf) => {
+      const model = gltf.scene;
+      model.scale.setScalar(0.92);
+      const keep = [wand.userData.chargeRing, wand.userData.tipAnchor];
+      [...wand.children].forEach((c) => { if (!keep.includes(c)) wand.remove(c); });
+      wand.add(model);
+      model.traverse((o) => {
+        if (o.isMesh && o.material) {
+          o.material.envMapIntensity = 1.2;
+          if (o.material.name === 'DarkWalnut') o.material.color.setHex(0x8a6a4f);
+        }
+        if (o.name === 'TipCrystal') {
+          wand.userData.orb = o;
+          wand.userData.orbMat = o.material;
+        }
+      });
+      wand.userData.glbLoaded = true;
+      done.wand = true;
+      if (onWandLoaded) onWandLoaded();
+    }, (err) => console.warn('wand GLB load failed, procedural fallback kept', err));
+
+    return done;
+  }
+
   global.MagicModels = {
+    FLOOR_Y,
     createPBRTextureSet,
     createEnvironmentMap,
     createGolem,
     createRivalAvatar,
     createWand,
     createFallbackArena,
-    createVirtualBarriers
+    createVirtualBarriers,
+    attachGLBModels
   };
 })(window);

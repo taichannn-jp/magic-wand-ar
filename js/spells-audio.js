@@ -4,53 +4,100 @@
   const SPELLS = [
     {
       id: 'fire', name: '焔玉', reading: 'ほのおだま',
-      color: 0xff6e2e, css: '#ff6e2e', mp: 12, dmg: 18, cd: 950, speed: 9.5, radius: 0.20,
+      color: 0xff6e2e, css: '#ff6e2e', mp: 12, dmg: 18, cd: 950, speed: 9.5, radius: 0.22,
+      rangeType: 'near', rangeHint: '近距離で高威力・遠距離で減衰',
       aliases: ['焔玉', '炎玉', '炎の玉', '火の玉', 'ほのおだま', 'ほのおのたま', 'えんぎょく', 'えんだま', 'えんたま', 'ほのお', 'ほのうだま', 'ひのたま', '炎'],
       svg: 'M12 2.5c2.2 3.8 5.8 6.4 5.8 10.8a5.8 5.8 0 1 1-11.6 0c0-2.6 1.5-4.7 2.8-6.4.8 1.9 2 2.8 3 2.8 0-2.6-.2-4.8 0-7.2z'
     },
     {
       id: 'ice', name: '氷槍', reading: 'ひょうそう',
-      color: 0x7ee6ff, css: '#7ee6ff', mp: 10, dmg: 15, cd: 780, speed: 13.5, radius: 0.14,
+      color: 0x7ee6ff, css: '#7ee6ff', mp: 10, dmg: 15, cd: 780, speed: 14.5, radius: 0.14,
+      rangeType: 'far', rangeHint: '遠距離ほど加速し威力が伸びる',
       aliases: ['氷槍', '氷の槍', 'ひょうそう', 'こおりやり', 'こおりのやり', 'ひょうざん', 'ひょうそ', 'こおり', '氷'],
       svg: 'M12 2v20M12 2l-4 5.5M12 2l4 5.5M7 13l5 3 5-3M8.5 18.5L12 22l3.5-3.5'
     },
     {
       id: 'bolt', name: '雷撃', reading: 'らいげき',
-      color: 0xffe44d, css: '#ffe44d', mp: 16, dmg: 24, cd: 1350, speed: 19.0, radius: 0.16,
+      color: 0xffe44d, css: '#ffe44d', mp: 16, dmg: 24, cd: 1350, speed: 20.5, radius: 0.15,
+      rangeType: 'far', rangeHint: '中〜遠距離を貫く高速雷撃',
       aliases: ['雷撃', 'らいげき', 'らいげつ', 'いかずち', 'かみなり', 'いなずま', '稲妻', '雷'],
       svg: 'M13.5 2L5.5 13h5.2l-2.2 9 8-11h-5.2z'
     },
     {
       id: 'wind', name: '風刃', reading: 'ふうじん',
-      color: 0x7affbe, css: '#7affbe', mp: 8, dmg: 12, cd: 580, speed: 15.5, radius: 0.18,
+      color: 0x7affbe, css: '#7affbe', mp: 8, dmg: 12, cd: 580, speed: 15.5, radius: 0.20,
+      rangeType: 'near', rangeHint: '三連の風刃・至近距離で全弾命中',
       aliases: ['風刃', '風の刃', 'ふうじん', 'かぜやいば', 'かぜのやいば', 'ふうじんけん', 'かぜ', '風'],
       svg: 'M3 8.5h11a2.8 2.8 0 1 0-2.8-2.8M2 13h15.5a2.8 2.8 0 1 1-2.8 2.8M4 17.5h8.5'
     },
     {
       id: 'water', name: '水流', reading: 'すいりゅう',
-      color: 0x4ca6ff, css: '#4ca6ff', mp: 11, dmg: 14, cd: 850, speed: 11.2, radius: 0.19,
+      color: 0x4ca6ff, css: '#4ca6ff', mp: 11, dmg: 15, cd: 850, speed: 11.2, radius: 0.21,
+      rangeType: 'mid', rangeHint: '中距離で命中範囲が広がる',
       aliases: ['水流', '水の流れ', 'すいりゅう', 'みずながれ', 'すいりゅ', 'みず', '水'],
       svg: 'M12 3c3.5 4.8 6.5 7.8 6.5 11.5a6.5 6.5 0 1 1-13 0C5.5 10.8 8.5 7.8 12 3zM9 15.5c.6 1.2 1.8 2 3.2 2'
     },
     {
       id: 'light', name: '光矢', reading: 'こうし',
-      color: 0xfff0a0, css: '#fff0a0', mp: 14, dmg: 20, cd: 1100, speed: 17.2, radius: 0.15,
+      color: 0xfff0a0, css: '#fff0a0', mp: 14, dmg: 20, cd: 1100, speed: 22.0, radius: 0.14,
+      rangeType: 'far', rangeHint: '遠距離狙撃で最大の威力',
       aliases: ['光矢', '光の矢', 'こうし', 'ひかりや', 'ひかりのや', 'こうや', 'ひかり', '光'],
       svg: 'M12 2.5v19M12 2.5l-3.5 4M12 2.5l3.5 4M4.5 12h15M7 7l10 10M17 7L7 17'
     },
     {
       id: 'dark', name: '闇弾', reading: 'あんだん',
-      color: 0xb77dff, css: '#b77dff', mp: 18, dmg: 28, cd: 1650, speed: 8.6, radius: 0.24,
+      color: 0xb77dff, css: '#b77dff', mp: 18, dmg: 28, cd: 1650, speed: 8.4, radius: 0.25,
+      rangeType: 'near', rangeHint: '近距離で重撃・遠くは弧を描いて落下',
       aliases: ['闇弾', '闇の玉', '闇の弾', 'あんだん', 'やみだま', 'やみのたま', 'やみだん', 'やみ', '闇'],
       svg: 'M19.5 14A7.5 7.5 0 1 1 10 4.5a6 6 0 0 0 9.5 9.5zM8 14.5a1 1 0 1 0 0 .1'
     },
     {
       id: 'heal', name: '癒し', reading: 'いやし',
       color: 0x7eff9f, css: '#7eff9f', mp: 20, dmg: -28, cd: 2800, speed: 0, radius: 0,
+      rangeType: 'self', rangeHint: '距離を取って安全に回復',
       aliases: ['癒し', 'いやし', '癒やし', '癒しの光', 'かいふく', '回復', 'いやしのひかり'],
       svg: 'M12 5v14M5 12h14M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19z'
     }
   ];
+
+  function computeDistanceEffect(spell, distance) {
+    const d = Math.max(0.5, distance || 5.0);
+    if (spell.id === 'fire') {
+      if (d < 4.0) return { dmgMult: 1.38, hitRadiusMult: 1.25, rangeTag: '至近' };
+      if (d > 7.2) return { dmgMult: 0.68, hitRadiusMult: 0.85, rangeTag: '減衰' };
+      return { dmgMult: 1.0, hitRadiusMult: 1.0, rangeTag: '' };
+    }
+    if (spell.id === 'wind') {
+      if (d < 4.2) return { dmgMult: 1.15, hitRadiusMult: 1.30, rangeTag: '至近' };
+      if (d > 7.0) return { dmgMult: 0.62, hitRadiusMult: 0.82, rangeTag: '減衰' };
+      return { dmgMult: 0.9, hitRadiusMult: 1.0, rangeTag: '' };
+    }
+    if (spell.id === 'dark') {
+      if (d < 4.5) return { dmgMult: 1.32, hitRadiusMult: 1.22, rangeTag: '至近' };
+      if (d > 7.2) return { dmgMult: 0.74, hitRadiusMult: 0.90, rangeTag: '減衰' };
+      return { dmgMult: 1.0, hitRadiusMult: 1.0, rangeTag: '' };
+    }
+    if (spell.id === 'ice') {
+      if (d < 3.4) return { dmgMult: 0.78, hitRadiusMult: 0.85, rangeTag: '近' };
+      if (d > 6.5) return { dmgMult: 1.38, hitRadiusMult: 1.15, rangeTag: '遠距離' };
+      return { dmgMult: 1.05, hitRadiusMult: 1.0, rangeTag: '' };
+    }
+    if (spell.id === 'light') {
+      if (d < 3.4) return { dmgMult: 0.74, hitRadiusMult: 0.80, rangeTag: '近' };
+      if (d > 6.5) return { dmgMult: 1.45, hitRadiusMult: 1.20, rangeTag: '遠距離' };
+      return { dmgMult: 1.0, hitRadiusMult: 1.0, rangeTag: '' };
+    }
+    if (spell.id === 'bolt') {
+      if (d < 3.4) return { dmgMult: 0.82, hitRadiusMult: 0.88, rangeTag: '近' };
+      if (d > 6.2) return { dmgMult: 1.26, hitRadiusMult: 0.96, rangeTag: '遠距離' };
+      return { dmgMult: 1.0, hitRadiusMult: 1.0, rangeTag: '' };
+    }
+    if (spell.id === 'water') {
+      if (d >= 3.8 && d <= 7.2) return { dmgMult: 1.22, hitRadiusMult: 1.22, rangeTag: '適距離' };
+      return { dmgMult: 0.88, hitRadiusMult: 0.95, rangeTag: '' };
+    }
+    return { dmgMult: 1.0, hitRadiusMult: 1.0, rangeTag: '' };
+  }
 
   // --- Procedural WebAudio Synthesizer ---
   class AudioFX {
@@ -446,6 +493,7 @@
 
   global.MagicSpells = {
     SPELLS,
+    computeDistanceEffect,
     AudioFX,
     SpellFXManager
   };

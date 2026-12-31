@@ -3,8 +3,8 @@
 
   const THREE = window.THREE;
   const ADDONS = window.THREE_ADDONS;
-  const { SPELLS, AudioFX, SpellFXManager } = window.MagicSpells;
-  const { createPBRTextureSet, createEnvironmentMap, createGolem, createRivalAvatar, createWand, createFallbackArena, createVirtualBarriers } = window.MagicModels;
+  const { SPELLS, computeDistanceEffect, AudioFX, SpellFXManager } = window.MagicSpells;
+  const { FLOOR_Y, createPBRTextureSet, createEnvironmentMap, createGolem, createRivalAvatar, createWand, createFallbackArena, createVirtualBarriers, attachGLBModels } = window.MagicModels;
   const { OcclusionManager, VoiceChantEngine, PvPManager } = window.MagicSystems;
 
   // --- DOM References ---
@@ -12,6 +12,7 @@
     video: document.getElementById('cam'),
     canvas: document.getElementById('gl'),
     vignette: document.getElementById('vignette'),
+    coverRim: document.getElementById('coverRim'),
     cross: document.getElementById('cross'),
     phpBar: document.getElementById('phpBar'),
     pmpBar: document.getElementById('pmpBar'),
@@ -20,13 +21,18 @@
     pmpTxt: document.getElementById('pmpTxt'),
     ehpTxt: document.getElementById('ehpTxt'),
     enemyLabel: document.getElementById('enemyLabel'),
+    distRow: document.getElementById('distRow'),
     occBadge: document.getElementById('occBadge'),
+    coverBadge: document.getElementById('coverBadge'),
+    coverTxt: document.getElementById('coverTxt'),
     voiceBadge: document.getElementById('voiceBadge'),
     practiceToggle: document.getElementById('practiceToggle'),
     pvpBadge: document.getElementById('pvpBadge'),
     toast: document.getElementById('toast'),
     chantReadout: document.getElementById('chantReadout'),
     spellsDock: document.getElementById('spellsDock'),
+    movePad: document.getElementById('movePad'),
+    moveThumb: document.getElementById('moveThumb'),
     castBtn: document.getElementById('castBtn'),
     castLabel: document.getElementById('castLabel'),
     muteBtn: document.getElementById('muteBtn'),
@@ -70,7 +76,7 @@
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.05, 80);
-  camera.position.set(0, 0, 0);
+  camera.position.set(0, 0, 1.2);
   scene.add(camera);
 
   // PBR Lighting
@@ -129,9 +135,15 @@
   const wand = createWand(THREE, tex);
   camera.add(wand);
 
+  // Blender GLB models replace the procedural bodies when loaded
+  // (?model=procedural forces the procedural fallback, for comparison)
+  if (!new URLSearchParams(location.search).has('model') && ADDONS.GLTFLoader) {
+    attachGLBModels(THREE, ADDONS.GLTFLoader, golem, wand, () => selectSpell(state.selectedSpellIdx));
+  }
+
   const fx = new SpellFXManager(THREE, scene, tex);
   const audio = new AudioFX();
-  const occlusion = new OcclusionManager(THREE, scene, virtualBarriers);
+  const occlusion = new OcclusionManager(THREE, scene, virtualBarriers, FLOOR_Y);
 
   // --- Game State ---
   const state = {
@@ -154,26 +166,35 @@
     startTime: 0,
     aimYaw: 0,
     aimPitch: 0,
+    // Distance walked with the move stick. The real camera does not move with it.
+    stickOffset: new THREE.Vector3(),
     gyroBaseAlpha: null,
     gyroBaseBeta: null,
     shakePower: 0,
     vignetteTimer: 0,
     vignetteKind: 'hit',
+    moveInput: { x: 0, y: 0 },
+    walkPhase: 0,
+    inCover: false,
+    coverBlockerLabel: '',
+    lastFlankNoticeAt: 0,
     wandAnim: { phase: 'idle', t: 0, pendingSpell: null },
     enemy: {
-      pos: new THREE.Vector3(0, 0.05, -5.5),
-      targetPos: new THREE.Vector3(0, 0.05, -5.5),
+      pos: new THREE.Vector3(0, FLOOR_Y + 0.84, -4.2),
+      targetPos: new THREE.Vector3(0, FLOOR_Y + 0.84, -4.2),
       aiState: 'patrol',
       stateTimer: 0,
       attackCooldown: 2.2,
       windupTimer: 0,
       hitFlash: 0,
       evadeCooldown: 0,
+      losLostAt: 0,
+      lastSeenPlayerPos: new THREE.Vector3(0, 0, 1.2),
       time: 0
     },
     rival: {
-      pos: new THREE.Vector3(0, 0.05, -5.5),
-      targetPos: new THREE.Vector3(0, 0.05, -5.5),
+      pos: new THREE.Vector3(0, FLOOR_Y + 0.70, -4.2),
+      targetPos: new THREE.Vector3(0, FLOOR_Y + 0.70, -4.2),
       hitFlash: 0,
       chargingSpell: null
     },
@@ -196,13 +217,13 @@
         <span class="sp-name">${s.name}</span>
         <i class="cd-fill"></i>
       `;
-      btn.addEventListener('click', () => selectSpell(idx));
+      btn.addEventListener('click', () => selectSpell(idx, true));
       el.spellsDock.appendChild(btn);
     });
   }
   buildSpellDock();
 
-  function selectSpell(idx) {
+  function selectSpell(idx, showHint = false) {
     state.selectedSpellIdx = idx;
     const sp = SPELLS[idx];
     const buttons = el.spellsDock.querySelectorAll('.spell-btn');
@@ -211,6 +232,9 @@
     wand.userData.orbMat.color.setHex(sp.color);
     wand.userData.orbMat.emissive.setHex(sp.color);
     wand.userData.chargeMat.color.setHex(sp.color);
+    if (showHint && state.playing && sp.rangeHint) {
+      showToast(`${sp.name}: ${sp.rangeHint}`, 1400);
+    }
   }
   selectSpell(0);
 
@@ -260,11 +284,11 @@
       triggerCast(matchedSpell, 'voice');
     },
     (vState, msg, isPractice) => {
-      el.voiceBadge.textContent = isPractice ? '詠唱: 練習(タップ可)' : (vState === 'listening' ? '詠唱: 音声待機中' : '詠唱: 音声不可');
+      el.voiceBadge.textContent = isPractice ? '詠唱: 練習中' : (vState === 'listening' ? '詠唱: 音声待機' : '詠唱: 音声不可');
       el.voiceBadge.dataset.state = isPractice ? 'practice' : vState;
       el.castLabel.textContent = isPractice ? '放つ' : '詠唱';
       el.castBtn.classList.toggle('voice-mode', !isPractice);
-      el.practiceToggle.textContent = isPractice ? '通常(声必須)へ' : '練習モードへ';
+      el.practiceToggle.textContent = isPractice ? '声必須へ' : '練習へ';
       if (vState === 'unavailable' && state.playing) {
         showToast(msg, 2800);
       }
@@ -282,7 +306,7 @@
 
   // --- Occlusion Status Callback ---
   occlusion.onStatusChange = (mode, detail) => {
-    el.occBadge.textContent = `遮蔽: ${detail}`;
+    el.occBadge.textContent = `地形: ${detail}`;
     el.occBadge.dataset.mode = mode;
   };
 
@@ -425,36 +449,52 @@
     // Aim ray from screen center reticle (0, 0.08 slightly above center matching #cross at top:46%)
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(new THREE.Vector2(0, 0.08), camera);
-    const targetPoint = raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, 6.2);
+    const enemyRef = state.mode === 'pvp' ? state.rival.pos : state.enemy.pos;
+    const convDist = THREE.MathUtils.clamp(camera.position.distanceTo(enemyRef), 3.2, 12.0);
+    const targetPoint = raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, convDist);
 
-    const mesh = fx.buildProjectileMesh(spell);
-    mesh.position.copy(tipWorld);
-    mesh.lookAt(targetPoint);
-    scene.add(mesh);
+    const baseDir = targetPoint.clone().sub(tipWorld).normalize();
+    const angles = spell.id === 'wind' ? [-0.085, 0, 0.085] : [0];
+    const dmgScale = spell.id === 'wind' ? 0.52 : 1.0;
 
-    const dir = targetPoint.clone().sub(tipWorld).normalize();
-    const castId = 'c' + Math.random().toString(36).slice(2, 8);
-    state.projectiles.push({
-      id: castId,
-      spell,
-      mesh,
-      pos: tipWorld.clone(),
-      vel: dir.multiplyScalar(spell.speed),
-      age: 0,
-      life: 1.6,
-      pvpSent: false
+    angles.forEach((yawOff) => {
+      const dir = baseDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), yawOff);
+      const mesh = fx.buildProjectileMesh(spell);
+      mesh.position.copy(tipWorld);
+      mesh.lookAt(tipWorld.clone().add(dir));
+      scene.add(mesh);
+
+      const castId = 'c' + Math.random().toString(36).slice(2, 8);
+      state.projectiles.push({
+        id: castId,
+        spell,
+        mesh,
+        origin: tipWorld.clone(),
+        launchPos: camera.position.clone(),
+        pos: tipWorld.clone(),
+        vel: dir.multiplyScalar(spell.speed),
+        gravity: spell.id === 'dark' ? 1.85 : 0,
+        dmgScale,
+        age: 0,
+        life: 2.1,
+        pvpSent: false
+      });
     });
 
     // Solo enemy AI evades fast if off cooldown
     if (state.mode === 'solo' && state.enemy.evadeCooldown <= 0 && Math.random() < 0.55) {
       state.enemy.evadeCooldown = 2.6;
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
       const side = Math.random() < 0.5 ? -1 : 1;
-      state.enemy.targetPos.x = THREE.MathUtils.clamp(state.enemy.pos.x + side * 1.45, -2.1, 2.1);
+      const candidate = state.enemy.pos.clone().addScaledVector(right, side * 1.45);
+      occlusion.resolveXZCollision(candidate, 0.6);
+      state.enemy.targetPos.x = candidate.x;
+      state.enemy.targetPos.z = candidate.z;
     }
   }
 
   function spawnIncomingPvPSpell(spell, castId, aimOffsetX, aimOffsetY) {
-    const startPos = state.rival.pos.clone().add(new THREE.Vector3(0, 0.25, 0.45));
+    const startPos = state.rival.pos.clone().add(new THREE.Vector3(0, 0.45, 0.35));
     const mesh = fx.buildProjectileMesh(spell);
     mesh.position.copy(startPos);
     scene.add(mesh);
@@ -464,35 +504,42 @@
       id: castId,
       spell,
       mesh,
+      origin: startPos.clone(),
       pos: startPos.clone(),
       vel: dir.multiplyScalar(Math.max(7.0, spell.speed * 0.72)),
       age: 0,
-      life: 2.2,
+      life: 2.6,
       isPvP: true
     });
     showToast(`相手が${spell.name}を放った！`, 1100);
   }
 
   function spawnEnemyBolt() {
-    const startPos = state.enemy.pos.clone().add(new THREE.Vector3(0, 0.22, 0.45));
+    const startPos = state.enemy.pos.clone().add(new THREE.Vector3(0, 0.42, 0));
+    const aimDir = camera.position.clone().sub(startPos).normalize();
+    startPos.addScaledVector(aimDir, 0.45);
     const enemySpell = SPELLS[0]; // Fiery arcane bolt
     const mesh = fx.buildProjectileMesh({ id: 'fire', color: 0xff4e3a });
     mesh.position.copy(startPos);
     scene.add(mesh);
 
+    const dist = startPos.distanceTo(camera.position);
+    const spread = Math.min(0.65, 0.16 + dist * 0.045);
     const target = camera.position.clone().add(new THREE.Vector3(
-      (Math.random() - 0.5) * 0.35,
-      -0.08 + (Math.random() - 0.5) * 0.2,
-      0
+      (Math.random() - 0.5) * spread,
+      -0.08 + (Math.random() - 0.5) * (spread * 0.6),
+      (Math.random() - 0.5) * (spread * 0.4)
     ));
     const dir = target.sub(startPos).normalize();
+    const boltSpeed = dist < 3.8 ? 7.2 : 6.0;
     state.enemyProjectiles.push({
       spell: enemySpell,
       mesh,
+      origin: startPos.clone(),
       pos: startPos.clone(),
-      vel: dir.multiplyScalar(6.4),
+      vel: dir.multiplyScalar(boltSpeed),
       age: 0,
-      life: 2.4,
+      life: 3.0,
       isPvP: false
     });
   }
@@ -529,22 +576,66 @@
     el.resultOverlay.style.display = 'flex';
   }
 
-  // --- Input: Cast Button, Keyboard (silent fallback), Touch/Mouse Drag Aim, Gyro ---
+  // --- Input: Cast Button, Movement Pad, Keyboard (silent fallback), Touch/Mouse Drag Aim, Gyro ---
   el.castBtn.addEventListener('click', (e) => {
     e.preventDefault();
     triggerCast(SPELLS[state.selectedSpellIdx], 'button');
   });
 
+  // Virtual Movement Pad (bottom-left translucent circle)
+  let padPointerId = null;
+  function updateMovePad(clientX, clientY) {
+    const rect = el.movePad.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = rect.width * 0.36;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR && dist > 0) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    el.moveThumb.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+    state.moveInput.x = dx / maxR;
+    state.moveInput.y = -dy / maxR;
+  }
+  function resetMovePad() {
+    padPointerId = null;
+    el.moveThumb.style.transform = 'translate(0px, 0px)';
+    state.moveInput.x = 0;
+    state.moveInput.y = 0;
+  }
+  el.movePad.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    padPointerId = e.pointerId;
+    if (el.movePad.setPointerCapture) {
+      try { el.movePad.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    updateMovePad(e.clientX, e.clientY);
+    audio.ensure();
+  });
+  el.movePad.addEventListener('pointermove', (e) => {
+    if (padPointerId !== e.pointerId) return;
+    updateMovePad(e.clientX, e.clientY);
+  });
+  el.movePad.addEventListener('pointerup', (e) => { if (padPointerId === e.pointerId) resetMovePad(); });
+  el.movePad.addEventListener('pointercancel', (e) => { if (padPointerId === e.pointerId) resetMovePad(); });
+
   // Silent desktop keyboard shortcuts (not displayed in mobile UI)
+  const keysHeld = {};
   window.addEventListener('keydown', (e) => {
     if (!state.playing || state.ended) return;
+    keysHeld[e.code] = true;
     if (e.code === 'Space') {
       e.preventDefault();
       triggerCast(SPELLS[state.selectedSpellIdx], 'button');
     }
     const n = parseInt(e.key, 10);
-    if (n >= 1 && n <= SPELLS.length) selectSpell(n - 1);
+    if (n >= 1 && n <= SPELLS.length) selectSpell(n - 1, true);
   });
+  window.addEventListener('keyup', (e) => { keysHeld[e.code] = false; });
 
   let dragActive = false, lastDragX = 0, lastDragY = 0;
   el.canvas.addEventListener('pointerdown', (e) => {
@@ -559,8 +650,8 @@
     const dy = e.clientY - lastDragY;
     lastDragX = e.clientX;
     lastDragY = e.clientY;
-    state.aimYaw = THREE.MathUtils.clamp(state.aimYaw - dx * 0.0028, -0.72, 0.72);
-    state.aimPitch = THREE.MathUtils.clamp(state.aimPitch - dy * 0.0024, -0.45, 0.45);
+    state.aimYaw -= dx * 0.0032;
+    state.aimPitch = THREE.MathUtils.clamp(state.aimPitch - dy * 0.0024, -0.62, 0.62);
   });
   window.addEventListener('pointerup', () => { dragActive = false; });
 
@@ -576,8 +667,8 @@
       if (dA > 180) dA -= 360;
       if (dA < -180) dA += 360;
       const dB = e.beta - state.gyroBaseBeta;
-      state.aimYaw = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(dA) * 0.8, -0.75, 0.75);
-      state.aimPitch = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(dB) * 0.65, -0.45, 0.45);
+      state.aimYaw = THREE.MathUtils.degToRad(dA) * 0.9;
+      state.aimPitch = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(dB) * 0.65, -0.62, 0.62);
     });
   }
 
@@ -597,17 +688,29 @@
     state.aimYaw = 0;
     state.aimPitch = 0;
     state.gyroBaseAlpha = null;
+    state.inCover = false;
+    state.coverBlockerLabel = '';
+    camera.position.set(0, 0, 1.2);
+    state.stickOffset.set(0, 0, 0);
+    resetMovePad();
     state.projectiles.forEach(p => fx.disposeGroup(p.mesh));
     state.enemyProjectiles.forEach(p => fx.disposeGroup(p.mesh));
     state.projectiles = [];
     state.enemyProjectiles = [];
 
-    state.enemy.pos.set(0, 0.05, -5.5);
-    state.enemy.targetPos.set(0, 0.05, -5.5);
+    const enemyY = occlusion.floorY + 0.84;
+    state.enemy.pos.set(0, enemyY, -4.2);
+    state.enemy.targetPos.set(0, enemyY, -4.2);
     state.enemy.aiState = 'patrol';
     state.enemy.attackCooldown = 2.4;
     state.enemy.windupTimer = 0;
     state.enemy.hitFlash = 0;
+    state.enemy.losLostAt = 0;
+    state.enemy.flankGoal = null;
+    state.enemy.lastSeenPlayerPos.copy(camera.position);
+
+    state.rival.pos.set(0, occlusion.floorY + 0.70, -4.2);
+    state.rival.targetPos.set(0, occlusion.floorY + 0.70, -4.2);
 
     golem.visible = (mode === 'solo');
     rivalAvatar.visible = (mode === 'pvp');
@@ -643,14 +746,14 @@
         state.cameraActive = false;
         el.video.style.display = 'none';
         fallbackArena.visible = true;
-        occlusion.setMode('virtual', '仮想障壁（カメラ不可）');
-        showToast('カメラ不使用のため仮想アリーナで開始します', 2200);
+        occlusion.setMode('virtual', '仮想地形');
+        showToast('カメラ不使用のため仮想空間で開始します', 2200);
       }
     } else {
       state.cameraActive = false;
       el.video.style.display = 'none';
       fallbackArena.visible = true;
-      occlusion.setMode('virtual', '仮想障壁（標準）');
+      occlusion.setMode('virtual', '仮想地形');
     }
 
     if (mode === 'pvp') {
@@ -745,12 +848,13 @@
   let prevTime = performance.now();
   function animate(now) {
     requestAnimationFrame(animate);
-    const dt = Math.min(0.05, (now - prevTime) / 1000);
+    const rawDt = (now - prevTime) / 1000;
+    const dt = Math.min(0.05, rawDt);
     prevTime = now;
 
     // FPS measurement
     if (dt > 0) {
-      state.fpsSamples.push(1 / dt);
+      state.fpsSamples.push(1 / rawDt);
       if (state.fpsSamples.length > 30) state.fpsSamples.shift();
       state.currentFps = Math.round(state.fpsSamples.reduce((a, b) => a + b, 0) / state.fpsSamples.length);
     }
@@ -840,68 +944,175 @@
       // Regenerate MP smoothly
       state.playerMp = Math.min(state.playerMaxMp, state.playerMp + 5.2 * dt);
 
-      // Update AR Object Recognition Occlusion
+      // Update AR Terrain & Object Recognition
       if (state.cameraActive) {
-        occlusion.update(now, el.video, camera);
+        // Anchor recognized terrain to where the phone really is, so it stays put while the stick moves us.
+        occlusion.update(now, el.video, camera, camera.position.clone().sub(state.stickOffset));
       }
 
-      // Update Reticle Feedback (aligned with enemy vs blocked by wall)
+      // --- Player 3D Movement (Touch Pad + Silent Keyboard) ---
+      let inX = state.moveInput.x;
+      let inY = state.moveInput.y;
+      if (keysHeld.KeyA || keysHeld.ArrowLeft) inX -= 1;
+      if (keysHeld.KeyD || keysHeld.ArrowRight) inX += 1;
+      if (keysHeld.KeyW || keysHeld.ArrowUp) inY += 1;
+      if (keysHeld.KeyS || keysHeld.ArrowDown) inY -= 1;
+      const moveLen = Math.hypot(inX, inY);
+      if (moveLen > 0.05) {
+        const norm = Math.min(1, moveLen);
+        const mx = (inX / moveLen) * norm;
+        const my = (inY / moveLen) * norm;
+        const fwdX = -Math.sin(state.aimYaw);
+        const fwdZ = -Math.cos(state.aimYaw);
+        const rightX = Math.cos(state.aimYaw);
+        const rightZ = -Math.sin(state.aimYaw);
+        const speed = 3.25;
+        const prevX = camera.position.x;
+        const prevZ = camera.position.z;
+        camera.position.x += (rightX * mx + fwdX * my) * speed * dt;
+        camera.position.z += (rightZ * mx + fwdZ * my) * speed * dt;
+        occlusion.resolveXZCollision(camera.position, 0.38);
+        state.stickOffset.x += camera.position.x - prevX;
+        state.stickOffset.z += camera.position.z - prevZ;
+        state.walkPhase += dt * 11 * norm;
+        camera.position.y = Math.sin(state.walkPhase) * 0.025;
+      } else {
+        camera.position.y += (0 - camera.position.y) * Math.min(1, dt * 8);
+      }
+
+      // --- Cover, Occlusion & Distance HUD Feedback ---
       const targetWorld = (state.mode === 'pvp' ? state.rival.pos : state.enemy.pos).clone();
       const targetNdc = targetWorld.clone().project(camera);
       const aimDist = Math.hypot(targetNdc.x, targetNdc.y - 0.08);
       const blocked = occlusion.isPointOccluded(targetWorld, camera);
-      el.cross.classList.toggle('locked', aimDist < 0.20 && !blocked);
+      el.cross.classList.toggle('locked', aimDist < 0.22 && !blocked && targetNdc.z < 1);
       el.cross.classList.toggle('blocked', blocked);
 
-      // --- Solo Enemy AI ---
+      const coverStatus = occlusion.getCoverStatus(camera.position, targetWorld);
+      if (coverStatus.inCover && !state.inCover) {
+        showToast(`${coverStatus.blocker ? coverStatus.blocker.label : '障害物'}の陰に入った！`, 1200);
+      }
+      state.inCover = coverStatus.inCover;
+      state.coverBlockerLabel = coverStatus.blocker ? coverStatus.blocker.label : '';
+      el.coverBadge.dataset.cover = state.inCover ? 'safe' : 'exposed';
+      el.coverTxt.textContent = state.inCover ? `遮蔽中` : `露出`;
+      el.coverRim.classList.toggle('active', state.inCover);
+
+      const playerEnemyDist = camera.position.distanceTo(targetWorld);
+      const distBand = playerEnemyDist < 4.0 ? 'near' : (playerEnemyDist <= 7.0 ? 'mid' : 'far');
+      const bandLabel = distBand === 'near' ? '近距離' : (distBand === 'mid' ? '中距離' : '遠距離');
+      el.distRow.dataset.band = distBand;
+      el.distRow.textContent = `距離 ${playerEnemyDist.toFixed(1)}m・${bandLabel}`;
+
+      // --- Solo Enemy AI (Grounded on Floor, Flanking, Pursuit, Cover) ---
       if (state.mode === 'solo') {
         const ai = state.enemy;
         ai.time += dt;
         ai.evadeCooldown = Math.max(0, ai.evadeCooldown - dt);
         ai.stateTimer += dt;
 
-        // State transitions
+        const losCheck = occlusion.checkLineBlocked(
+          ai.pos.clone().add(new THREE.Vector3(0, 0.52, 0)),
+          camera.position.clone().add(new THREE.Vector3(0, -0.22, 0))
+        );
+        const enemyLOS = !losCheck.blocked;
+        if (enemyLOS) {
+          ai.losLostAt = now;
+          ai.lastSeenPlayerPos.copy(camera.position);
+        }
+
+        // Attack windup & firing (fires when LOS is clear or briefly at last known spot)
         if (ai.windupTimer > 0) {
           ai.windupTimer -= dt;
           if (ai.windupTimer <= 0) {
             spawnEnemyBolt();
-            ai.attackCooldown = 2.3 + Math.random() * 1.2;
+            ai.attackCooldown = 2.2 + Math.random() * 1.1;
           }
         } else {
           ai.attackCooldown -= dt;
-          if (ai.attackCooldown <= 0) {
+          if (ai.attackCooldown <= 0 && (enemyLOS || now - ai.losLostAt < 900)) {
             ai.windupTimer = 0.85; // 0.85s visual windup telegraph
           }
         }
 
-        if (ai.stateTimer > 2.8) {
+        const xzDist = Math.hypot(ai.pos.x - camera.position.x, ai.pos.z - camera.position.z);
+        // Flanking starts when the player hides, and lasts until the enemy reaches a spot with a clear shot.
+        // While the enemy itself is taking cover, let it stay there for a moment.
+        const takingCover = ai.aiState === 'cover' && ai.stateTimer < 2.6;
+        const flanking = ai.aiState === 'flank' && ai.flankGoal &&
+          Math.hypot(ai.flankGoal.x - ai.pos.x, ai.flankGoal.z - ai.pos.z) > 0.2;
+        if ((!enemyLOS && losCheck.blocker && !takingCover) || flanking) {
+          if (ai.aiState !== 'flank') ai.replanAt = 0;
+          ai.aiState = 'flank';
+          // Replan periodically, and as soon as the current corner is reached
+          const reached = Math.hypot(ai.targetPos.x - ai.pos.x, ai.targetPos.z - ai.pos.z) <= 0.1;
+          if (reached || now >= (ai.replanAt || 0)) {
+            ai.replanAt = now + 350;
+            const route = occlusion.planFlankRoute(ai.pos, camera.position);
+            ai.flankGoal = route ? route.goal : null;
+            ai.targetPos.copy(route ? route.next : ai.pos);
+          }
+          if (now - state.lastFlankNoticeAt > 5200) {
+            state.lastFlankNoticeAt = now;
+            showToast('魔導人形が遮蔽の横に回り込んでくる！', 1400);
+          }
+        } else if (ai.aiState === 'flank') {
+          // Arrived: hold position and attack before repositioning
+          ai.aiState = 'engage';
+          ai.flankGoal = null;
           ai.stateTimer = 0;
-          const covers = occlusion.getCoverPositions();
-          if (covers.length > 0 && state.enemyHp < state.enemyMaxHp * 0.82 && Math.random() < 0.6) {
+          ai.targetPos.copy(ai.pos);
+        } else if (xzDist > 6.0) {
+          // Player retreated -> Enemy pursues!
+          ai.aiState = 'chase';
+          const toPlayer = new THREE.Vector3(camera.position.x - ai.pos.x, 0, camera.position.z - ai.pos.z).normalize();
+          const chaseStop = camera.position.clone().addScaledVector(toPlayer, -4.2);
+          ai.targetPos.set(chaseStop.x, occlusion.floorY + 0.84, chaseStop.z);
+        } else if (ai.stateTimer > 2.6 || ai.aiState === 'chase') {
+          ai.stateTimer = 0;
+          const covers = occlusion.getCoverPositions(camera.position);
+          if (covers.length > 0 && state.enemyHp < state.enemyMaxHp * 0.78 && Math.random() < 0.45) {
             const c = covers[Math.floor(Math.random() * covers.length)];
             ai.aiState = 'cover';
             ai.coverRef = c;
-            ai.targetPos.set(c.x, 0.05, c.z);
+            ai.targetPos.set(c.x, occlusion.floorY + 0.84, c.z);
           } else {
             ai.aiState = 'patrol';
-            ai.targetPos.set((Math.random() - 0.5) * 3.0, (Math.random() - 0.5) * 0.45 + 0.08, -5.2 - Math.random() * 0.9);
+            const angle = Math.atan2(ai.pos.x - camera.position.x, ai.pos.z - camera.position.z) + (Math.random() - 0.5) * 1.1;
+            const ringDist = 4.2 + Math.random() * 1.4;
+            ai.targetPos.set(
+              camera.position.x + Math.sin(angle) * ringDist,
+              occlusion.floorY + 0.84,
+              camera.position.z + Math.cos(angle) * ringDist
+            );
+            occlusion.resolveXZCollision(ai.targetPos, 0.65);
           }
         }
 
-        // Smooth patrol oscillation + cover peek while winding up
-        const peekShift = (ai.aiState === 'cover' && ai.windupTimer > 0 && ai.coverRef)
-          ? (ai.coverRef.peekX - ai.coverRef.x) * 0.65
+        // Move smoothly with obstacle avoidance & slide steering
+        const peekShiftX = (ai.aiState === 'cover' && ai.windupTimer > 0 && ai.coverRef)
+          ? (ai.coverRef.peekX - ai.coverRef.x) * 0.75
           : 0;
-        const desiredX = ai.targetPos.x + peekShift + Math.sin(ai.time * 1.1) * (ai.aiState === 'cover' ? 0.14 : 0.52);
-        const desiredY = ai.targetPos.y + Math.sin(ai.time * 2.1) * 0.14;
-        ai.pos.x += (desiredX - ai.pos.x) * Math.min(1, dt * 2.4);
-        ai.pos.y += (desiredY - ai.pos.y) * Math.min(1, dt * 2.2);
-        ai.pos.z += (ai.targetPos.z - ai.pos.z) * Math.min(1, dt * 2.0);
-        golem.position.copy(ai.pos);
-        golem.lookAt(0, ai.pos.y, 0);
+        const desiredX = ai.targetPos.x + peekShiftX + (ai.aiState === 'patrol' ? Math.sin(ai.time * 1.1) * 0.45 : 0);
+        const desiredZ = ai.targetPos.z;
+        const moveDx = desiredX - ai.pos.x;
+        const moveDz = desiredZ - ai.pos.z;
+        const moveD = Math.hypot(moveDx, moveDz);
+        const aiSpeed = ai.aiState === 'flank' ? 2.45 : (ai.aiState === 'chase' ? 2.20 : 1.75);
+        if (moveD > (ai.aiState === 'flank' ? 0.02 : 0.08)) {
+          const step = Math.min(moveD, aiSpeed * dt);
+          ai.pos.x += (moveDx / moveD) * step;
+          ai.pos.z += (moveDz / moveD) * step;
+        }
+        ai.pos.y = occlusion.floorY + 0.84;
+        occlusion.resolveXZCollision(ai.pos, 0.58);
 
-        // Articulated Golem Animation
+        golem.position.copy(ai.pos);
+        golem.lookAt(camera.position.x, ai.pos.y, camera.position.z);
+
+        // Articulated Golem Animation (body bobs gently, ground rune stays on floor)
         const gp = golem.userData.parts;
+        gp.bodyGroup.position.y = Math.sin(ai.time * 2.3) * 0.035;
         gp.halo.rotation.z += dt * 0.7;
         gp.runeDisc.rotation.z -= dt * 0.9;
         gp.core.rotation.y += dt * 1.8;
@@ -929,8 +1140,9 @@
         // --- PvP Rival Sync & Animation ---
         state.rival.pos.lerp(state.rival.targetPos, Math.min(1, dt * 6));
         rivalAvatar.position.copy(state.rival.pos);
-        rivalAvatar.position.y += Math.sin(idleT * 2.2) * 0.08;
-        rivalAvatar.lookAt(0, rivalAvatar.position.y, 0);
+        rivalAvatar.position.y = occlusion.floorY + 0.70;
+        rivalAvatar.userData.parts.bodyGroup.position.y = Math.sin(idleT * 2.2) * 0.04;
+        rivalAvatar.lookAt(camera.position.x, rivalAvatar.position.y, camera.position.z);
         const rp = rivalAvatar.userData.parts;
         rp.runeDisc.rotation.z += dt * 1.1;
         if (state.rival.hitFlash > 0) {
@@ -960,6 +1172,7 @@
       for (let i = state.projectiles.length - 1; i >= 0; i--) {
         const p = state.projectiles[i];
         const prevPos = p.pos.clone();
+        if (p.gravity) p.vel.y -= p.gravity * dt;
         p.pos.addScaledVector(p.vel, dt);
         p.mesh.position.copy(p.pos);
         p.age += dt;
@@ -979,7 +1192,7 @@
           );
         }
 
-        // 1. Check Occlusion Wall Impact
+        // 1. Check Terrain (Floor / Wall / Obstacle) Impact FIRST so walls always block
         const wallHit = occlusion.checkProjectileHit(prevPos, p.pos, camera);
         if (wallHit) {
           fx.spawnBurst(wallHit.pos, p.spell.color, 20, 3.0, 0.18, p.spell.id);
@@ -994,8 +1207,8 @@
           continue;
         }
 
-        // In PvP, once bolt passes mid-plane safely past local occlusion, transmit aim offset relative to rival
-        if (state.mode === 'pvp' && !p.pvpSent && p.pos.z <= -3.8) {
+        // In PvP, once bolt travels past mid-range safely past local occlusion, transmit aim offset relative to rival
+        if (state.mode === 'pvp' && !p.pvpSent && p.pos.distanceTo(p.origin) >= 3.0) {
           p.pvpSent = true;
           const tRival = (state.rival.pos.z - p.pos.z) / (p.vel.z || -1);
           const projX = p.pos.x + p.vel.x * tRival;
@@ -1010,26 +1223,31 @@
           });
         }
 
-        // 2. Check Target Hit
+        // 2. Check Target Hit with Distance-Scaled Damage & Hitbox (never hit through walls)
         const targetPos = state.mode === 'pvp' ? state.rival.pos : state.enemy.pos;
+        const travelDist = p.pos.distanceTo(p.origin);
+        const effectDist = p.launchPos ? p.launchPos.distanceTo(targetPos) : travelDist;
+        const distFx = computeDistanceEffect(p.spell, effectDist);
+        const hitThreshold = 0.72 + p.spell.radius * 1.4 * distFx.hitRadiusMult;
         const distToTarget = p.pos.distanceTo(targetPos);
-        if (distToTarget < 0.85 + p.spell.radius) {
+        if (distToTarget < hitThreshold && !occlusion.checkLineBlocked(p.pos, targetPos).blocked) {
+          const finalDmg = Math.max(1, Math.round(p.spell.dmg * distFx.dmgMult * (p.dmgScale || 1)));
           if (state.mode === 'solo') {
             state.shotsHit++;
-            state.totalDmg += p.spell.dmg;
-            state.enemyHp = Math.max(0, state.enemyHp - p.spell.dmg);
+            state.totalDmg += finalDmg;
+            state.enemyHp = Math.max(0, state.enemyHp - finalDmg);
             state.enemy.hitFlash = 0.24;
             state.shakePower = Math.max(state.shakePower, 0.032);
             fx.spawnBurst(p.pos, p.spell.color, 34, 4.2, 0.25, p.spell.id);
             audio.playImpact(p.spell, false);
-            showToast(`${p.spell.name}命中！ -${p.spell.dmg}`, 1300);
+            const tagTxt = distFx.rangeTag ? `(${distFx.rangeTag})` : '';
+            showToast(`${p.spell.name}${tagTxt}命中！ -${finalDmg}`, 1300);
             updateHud();
             if (state.enemyHp <= 0) {
               fx.spawnBurst(targetPos, 0xffd76b, 64, 5.8, 0.32, 'light');
               endMatch(true, '魔導人形を撃破した！');
             }
           } else {
-            // Visual splash on rival avatar; actual damage confirmed by rival's hitResult
             fx.spawnBurst(p.pos, p.spell.color, 18, 2.8, 0.18, p.spell.id);
           }
           fx.disposeGroup(p.mesh);
@@ -1037,7 +1255,7 @@
           continue;
         }
 
-        if (p.life <= 0 || p.pos.z < -12) {
+        if (p.life <= 0 || travelDist > 22) {
           fx.disposeGroup(p.mesh);
           state.projectiles.splice(i, 1);
         }
@@ -1058,7 +1276,7 @@
           fx.spawnParticle(ep.pos, new THREE.Vector3(0, 0.3, 0), ep.spell.color, 0.14, 0.28);
         }
 
-        // Check if player's occlusion wall blocks incoming projectile!
+        // Check if terrain (wall/obstacle/floor) blocks incoming projectile!
         const wallHit = occlusion.checkProjectileHit(prevPos, ep.pos, camera);
         if (wallHit) {
           fx.spawnBurst(wallHit.pos, ep.spell.color, 20, 3.0, 0.18, ep.spell.id);
@@ -1072,9 +1290,11 @@
           continue;
         }
 
-        // Reached player camera
-        if (ep.pos.z >= -0.35 || ep.life <= 0) {
-          const hitPlayer = Math.hypot(ep.pos.x - camera.position.x, ep.pos.y - camera.position.y) < 0.75;
+        // Check 3D proximity to player
+        const distToPlayer = ep.pos.distanceTo(camera.position);
+        const passedTarget = ep.origin && ep.pos.distanceTo(ep.origin) > ep.origin.distanceTo(camera.position) + 0.55;
+        if (distToPlayer < 0.72 || passedTarget || ep.life <= 0) {
+          const hitPlayer = distToPlayer < 0.78;
           if (hitPlayer) {
             const dmg = ep.isPvP ? ep.spell.dmg : 11;
             if (ep.isPvP) {
@@ -1092,9 +1312,10 @@
 
       updateHud();
     } else {
-      // Gentle Golem idle hover on Title Screen
-      golem.position.set(0, Math.sin(idleT * 1.4) * 0.1 + 0.05, -5.2);
+      // Grounded Golem idle stance on Title Screen
+      golem.position.set(0, occlusion.floorY + 0.84, -4.2);
       golem.rotation.y = Math.sin(idleT * 0.5) * 0.25;
+      golem.userData.parts.bodyGroup.position.y = Math.sin(idleT * 1.6) * 0.04;
       golem.userData.parts.halo.rotation.z += dt * 0.5;
       golem.userData.parts.runeDisc.rotation.z -= dt * 0.6;
     }
@@ -1104,22 +1325,40 @@
   }
   requestAnimationFrame(animate);
 
-  // Expose debug/QA hook for automated Puppeteer verification
+  // Expose QA hook for automated Puppeteer verification
   window.__MAGIC_AR = {
-    getState: () => ({
-      playing: state.playing,
-      ended: state.ended,
-      mode: state.mode,
-      cameraActive: state.cameraActive,
-      occlusionMode: occlusion.mode,
-      practiceMode: voice.practiceMode,
-      playerHp: state.playerHp,
-      playerMp: Math.round(state.playerMp),
-      enemyHp: state.enemyHp,
-      fps: state.currentFps,
-      projectiles: state.projectiles.length,
-      selectedSpell: SPELLS[state.selectedSpellIdx].name
-    }),
+    getState: () => {
+      const targetPos = state.mode === 'pvp' ? state.rival.pos : state.enemy.pos;
+      return {
+        playing: state.playing,
+        ended: state.ended,
+        mode: state.mode,
+        cameraActive: state.cameraActive,
+        occlusionMode: occlusion.mode,
+        practiceMode: voice.practiceMode,
+        playerHp: state.playerHp,
+        playerMp: Math.round(state.playerMp),
+        enemyHp: state.enemyHp,
+        fps: state.currentFps,
+        projectiles: state.projectiles.length,
+        wandPhase: state.wandAnim.phase,
+        shotsFired: state.shotsFired,
+        shotsHit: state.shotsHit,
+        glbGolem: !!golem.userData.glbLoaded,
+        glbWand: !!wand.userData.glbLoaded,
+        totalDmg: state.totalDmg,
+        selectedSpell: SPELLS[state.selectedSpellIdx].name,
+        playerPos: { x: +camera.position.x.toFixed(2), y: +camera.position.y.toFixed(2), z: +camera.position.z.toFixed(2) },
+        enemyPos: { x: +state.enemy.pos.x.toFixed(2), y: +state.enemy.pos.y.toFixed(2), z: +state.enemy.pos.z.toFixed(2) },
+        floorY: occlusion.floorY,
+        distance: +camera.position.distanceTo(targetPos).toFixed(2),
+        inCover: state.inCover,
+        enemyAiState: state.enemy.aiState,
+        terrainCount: occlusion.getActiveTerrain().length,
+        terrain: occlusion.getActiveTerrain().map(t => ({ type: t.type, x: +t.cx.toFixed(2), z: +t.cz.toFixed(2) })),
+        enemyOccluded: occlusion.isPointOccluded(targetPos, camera)
+      };
+    },
     setPracticeMode: (v) => voice.setPracticeMode(v),
     simulateVoiceChant: (spellName) => {
       const sp = voice.matchSpell(spellName);
@@ -1135,15 +1374,25 @@
       return false;
     },
     selectSpell: (idx) => selectSpell(idx),
+    setMoveInput: (x, y) => { state.moveInput.x = x; state.moveInput.y = y; },
+    movePlayerTo: (x, z) => {
+      camera.position.set(x, 0, z);
+      occlusion.resolveXZCollision(camera.position, 0.38);
+    },
     aimAtEnemy: () => {
-      const dir = state.enemy.pos.clone().normalize();
+      const dir = state.enemy.pos.clone().sub(camera.position).normalize();
+      state.aimYaw = Math.atan2(-dir.x, -dir.z);
+      state.aimPitch = Math.asin(THREE.MathUtils.clamp(dir.y, -0.9, 0.9)) - 0.044;
+    },
+    aimAt: (x, y, z) => {
+      const dir = new THREE.Vector3(x, y, z).sub(camera.position).normalize();
       state.aimYaw = Math.atan2(-dir.x, -dir.z);
       state.aimPitch = Math.asin(THREE.MathUtils.clamp(dir.y, -0.9, 0.9)) - 0.044;
     },
     aimAtBarrier: (idx = 0) => {
       const b = virtualBarriers[idx];
       if (!b) return;
-      const dir = b.position.clone().normalize();
+      const dir = b.position.clone().sub(camera.position).normalize();
       state.aimYaw = Math.atan2(-dir.x, -dir.z);
       state.aimPitch = Math.asin(THREE.MathUtils.clamp(dir.y, -0.9, 0.9)) - 0.044;
     }
