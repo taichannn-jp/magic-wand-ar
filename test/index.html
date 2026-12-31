@@ -93,12 +93,18 @@
     .action-btn:disabled{opacity:.38;cursor:not-allowed}
     .action-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 
-    #pvpPanel{width:100%;background:rgba(12,18,34,.85);border:1px solid rgba(255,255,255,.18);border-radius:16px;padding:14px;display:none;flex-direction:column;gap:10px;align-items:center;margin-top:4px}
-    #roomCodeBox{display:none;align-items:center;gap:10px;background:rgba(255,255,255,.07);padding:8px 14px;border-radius:10px;border:1px solid rgba(255,215,107,.4)}
-    #roomCodeVal{font-size:22px;font-weight:700;letter-spacing:.22em;color:#ffd76b}
-    #joinInputWrap{display:none;gap:8px;width:100%}
-    #joinCodeInput{flex:1;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.35);color:#fff;font-size:15px;text-align:center;letter-spacing:.18em;text-transform:uppercase}
-    #pvpStatusTxt{font-size:12px;color:#9cd4ff}
+    #partyPanel,#partyForm,#partyRoom{width:100%;flex-direction:column;gap:9px;align-items:center}
+    #partyPanel{display:none;background:rgba(12,18,34,.85);border:1px solid rgba(255,255,255,.18);border-radius:16px;padding:14px;margin-top:4px}
+    #partyForm{display:flex}
+    #partyRoom{display:none}
+    #partyForm input{width:100%;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.28);background:rgba(0,0,0,.35);color:#fff;font-size:16px;text-align:center;user-select:text;-webkit-user-select:text}
+    .party-note{font-size:11px;line-height:1.5;color:rgba(225,235,255,.7)}
+    #partyStatus{font-size:12px;color:#9cd4ff}
+    #partyList{list-style:none;font-size:12.5px;line-height:1.7;width:100%}
+    #partyArena{display:flex;gap:7px}
+    #partyArena button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.26);color:#fff;border-radius:999px;font-size:11px;padding:5px 12px}
+    #partyArena button.on{border-color:#ffd76b;color:#ffe9a6}
+    #partyArena button:disabled:not(.on){opacity:.4}
 
     #resultTitle{font-size:34px;letter-spacing:.16em}
     #resultTitle.win{color:#ffd76b;text-shadow:0 0 24px rgba(255,215,107,.6)}
@@ -123,7 +129,9 @@
       h1{font-size:22px}
       .sub{font-size:11.5px;line-height:1.45}
       .action-btn{padding:8px 14px;font-size:12.5px}
-      #pvpPanel{padding:10px;gap:7px}
+      #partyPanel{padding:8px;gap:6px}
+      #partyRoom,#partyForm{gap:5px}
+      #partyList{line-height:1.45;columns:2}
     }
 
     /* Guard and crouch */
@@ -200,7 +208,7 @@
       </span>
       <span id="voiceBadge" class="pill" data-state="listening">詠唱: 待機中</span>
       <button id="practiceToggle" class="pill-btn" type="button">練習へ</button>
-      <span id="pvpBadge" class="pill" style="display:none">対人戦同期中</span>
+      <span id="pvpBadge" class="pill" style="display:none">対戦中</span>
     </div>
     <button id="muteBtn" class="icon-btn" type="button" aria-label="音声切替">
       <svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
@@ -265,27 +273,24 @@
           カメラARで始める（ソロ）
         </button>
         <button id="btnSoloSim" class="action-btn sec" type="button">カメラなしで試す（仮想空間）</button>
-        <div class="btn-row">
-          <button id="btnHostPvP" class="action-btn sec" type="button">対人戦：部屋を作る</button>
-          <button id="btnJoinPvP" class="action-btn sec" type="button">対人戦：部屋に入る</button>
-        </div>
+        <button id="btnParty" class="action-btn sec" type="button">合言葉で対戦（最大6人）</button>
       </div>
 
-      <div id="pvpPanel">
-        <div id="pvpStatusTxt">部屋を準備中…</div>
-        <div id="roomCodeBox">
-          <span id="roomCodeVal">-----</span>
-          <button id="copyCodeBtn" class="pill-btn" type="button">コピー</button>
+      <div id="partyPanel">
+        <div id="partyForm">
+          <input id="partyWord" type="text" maxlength="20" placeholder="合言葉" autocomplete="off">
+          <input id="partyName" type="text" maxlength="8" placeholder="なまえ（省略できます）" autocomplete="off">
+          <button id="partyJoin" class="action-btn" type="button">部屋に入る</button>
+          <p class="party-note">同じ合言葉を入れた人が同じ部屋に集まります。ほかの人が思いつきにくい言葉にしてください。</p>
         </div>
-        <div id="joinInputWrap">
-          <input id="joinCodeInput" type="text" maxlength="6" placeholder="5桁コード">
-          <button id="confirmJoinBtn" class="pill-btn" type="button">接続</button>
+        <div id="partyRoom">
+          <div id="partyStatus"></div>
+          <ul id="partyList"></ul>
+          <div id="partyArena"><button type="button" data-arena="camera">カメラで対戦</button><button type="button" data-arena="virtual">仮想空間で対戦</button></div>
+          <button id="partyReady" class="action-btn sec" type="button">部屋の準備をする</button>
+          <button id="partyStart" class="action-btn" type="button" disabled>全員そろったら開始</button>
         </div>
-        <div class="btn-row">
-          <button id="pvpStartCamBtn" class="action-btn" type="button" disabled>カメラで対戦</button>
-          <button id="pvpStartSimBtn" class="action-btn sec" type="button" disabled>仮想で対戦</button>
-        </div>
-        <button id="pvpBackBtn" class="pill-btn" type="button">戻る</button>
+        <button id="partyBack" class="pill-btn" type="button">抜ける</button>
       </div>
     </div>
   </div>
@@ -308,6 +313,7 @@
   <script src="js/ar-geometry.js"></script>
   <script src="js/ar-field.js"></script>
   <script src="js/ar-setup.js"></script>
+  <script src="js/ar-party.js"></script>
   <script src="js/textures-models.js"></script>
   <script src="js/spells-audio.js"></script>
   <script src="js/ar-occlusion-voice-pvp.js"></script>

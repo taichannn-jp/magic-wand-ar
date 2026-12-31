@@ -35,8 +35,9 @@
     function message() {
       if (ui.calib) return ui.calib.first ? '向きを変えて、同じ目印をもう一度さわる' : '遠くの動かない目印を、画面の端の方でさわる';
       if (!field.sensorActive) return '端末の向きが取れません。「動作と方向」の許可を確かめてください';
-      if (ui.step === 'alignA') return '2人で床の点を2つ決めます。1点目に照準を合わせて押す';
+      if (ui.step === 'alignA') return '全員が同じ床の点を2つ使います。1点目に照準を合わせて押す';
       if (ui.step === 'alignB') return '2点目に照準を合わせて押す（1m以上離す）';
+      if (ui.guest) return '位置合わせができました。壁は部屋の持ち主が登録したものを使います';
       if (ui.scanning) return 'ゆっくり見回してください。家具の足元が映ると壁になります';
       if (ui.first) return 'もう一方の端の足元に合わせて押す';
       return '壁や机の足元の端に照準を合わせて押す';
@@ -47,6 +48,11 @@
       $('heightChips').style.display = aligning ? 'none' : 'flex';
       $('sScan').style.display = aligning ? 'none' : 'inline-flex';
       $('sStart').disabled = aligning;
+      $('sStart').textContent = ui.mode === 'pvp' ? '準備できた' : 'この部屋で始める';
+      // Guests of a party take the walls from the room holder, so there is nothing to register.
+      const noWalls = ui.guest && !aligning;
+      if (noWalls) { $('heightChips').style.display = 'none'; $('sScan').style.display = 'none'; }
+      ['sPlace', 'sUndo', 'sClear'].forEach(id => { $(id).style.display = noWalls ? 'none' : ''; });
       $('sScan').textContent = ui.scanning ? '認識を止める' : '見回して認識';
       document.querySelectorAll('#heightChips button').forEach(b => b.classList.toggle('on', b.dataset.h === ui.height));
       $('heightVal').textContent = field.phoneHeight.toFixed(2) + 'm';
@@ -148,8 +154,8 @@
     $('sStart').onclick = () => { close(); onStart(ui.mode); };
     $('sBack').onclick = () => { close(); onCancel(); };
 
-    function open(mode) {
-      ui.active = true; ui.mode = mode; ui.first = null; ui.scanning = false; ui.calib = null;
+    function open(mode, opts) {
+      ui.active = true; ui.mode = mode; ui.guest = !!(opts && opts.guest); ui.first = null; ui.scanning = false; ui.calib = null;
       ui.step = (mode === 'pvp' && !field.shared) ? 'alignA' : 'walls';
       document.body.classList.add('setup');
       $('setupPanel').style.display = 'flex';

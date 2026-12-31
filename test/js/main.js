@@ -5,7 +5,7 @@
   const ADDONS = window.THREE_ADDONS;
   const { SPELLS, computeDistanceEffect, AudioFX, SpellFXManager } = window.MagicSpells;
   const { FLOOR_Y, createPBRTextureSet, createEnvironmentMap, createGolem, createRivalAvatar, createWand, createFallbackArena, createVirtualBarriers, attachGLBModels } = window.MagicModels;
-  const { OcclusionManager, VoiceChantEngine, PvPManager } = window.MagicSystems;
+  const { OcclusionManager, VoiceChantEngine } = window.MagicSystems;
   const G = window.MagicGeometry;
 
   // --- DOM References ---
@@ -41,19 +41,19 @@
     btnStack: document.querySelector('#startOverlay .btn-stack'),
     btnSoloCam: document.getElementById('btnSoloCam'),
     btnSoloSim: document.getElementById('btnSoloSim'),
-    btnHostPvP: document.getElementById('btnHostPvP'),
-    btnJoinPvP: document.getElementById('btnJoinPvP'),
-    pvpPanel: document.getElementById('pvpPanel'),
-    roomCodeBox: document.getElementById('roomCodeBox'),
-    roomCodeVal: document.getElementById('roomCodeVal'),
-    copyCodeBtn: document.getElementById('copyCodeBtn'),
-    joinInputWrap: document.getElementById('joinInputWrap'),
-    joinCodeInput: document.getElementById('joinCodeInput'),
-    confirmJoinBtn: document.getElementById('confirmJoinBtn'),
-    pvpStatusTxt: document.getElementById('pvpStatusTxt'),
-    pvpStartCamBtn: document.getElementById('pvpStartCamBtn'),
-    pvpStartSimBtn: document.getElementById('pvpStartSimBtn'),
-    pvpBackBtn: document.getElementById('pvpBackBtn'),
+    btnParty: document.getElementById('btnParty'),
+    partyPanel: document.getElementById('partyPanel'),
+    partyForm: document.getElementById('partyForm'),
+    partyWord: document.getElementById('partyWord'),
+    partyName: document.getElementById('partyName'),
+    partyJoin: document.getElementById('partyJoin'),
+    partyRoom: document.getElementById('partyRoom'),
+    partyStatus: document.getElementById('partyStatus'),
+    partyList: document.getElementById('partyList'),
+    partyArena: document.getElementById('partyArena'),
+    partyReady: document.getElementById('partyReady'),
+    partyStart: document.getElementById('partyStart'),
+    partyBack: document.getElementById('partyBack'),
     resultOverlay: document.getElementById('resultOverlay'),
     resultTitle: document.getElementById('resultTitle'),
     resultSub: document.getElementById('resultSub'),
@@ -129,10 +129,6 @@
   const golem = createGolem(THREE, tex);
   scene.add(golem);
 
-  const rivalAvatar = createRivalAvatar(THREE, tex);
-  rivalAvatar.visible = false;
-  scene.add(rivalAvatar);
-
   const wand = createWand(THREE, tex);
   camera.add(wand);
 
@@ -202,12 +198,6 @@
       lastSeenPlayerPos: new THREE.Vector3(0, 0, 1.2),
       time: 0
     },
-    rival: {
-      pos: new THREE.Vector3(0, FLOOR_Y + 0.70, -4.2),
-      targetPos: new THREE.Vector3(0, FLOOR_Y + 0.70, -4.2),
-      hitFlash: 0,
-      chargingSpell: null
-    },
     arField: false, // camera match on a registered room
     stats: window.MagicSetup.loadStats(),
     shield: { hp: 0, until: 0, readyAt: 0 },
@@ -272,6 +262,12 @@
   }
 
   function updateHud() {
+    if (state.mode === 'pvp') {
+      // The right-hand box follows whoever the player is looking at.
+      state.enemyHp = focused ? focused.hp : 0;
+      state.enemyMaxHp = 100;
+      el.enemyLabel.textContent = focused ? focused.name : '相手';
+    }
     el.phpBar.style.width = Math.max(0, (state.playerHp / state.playerMaxHp) * 100) + '%';
     el.pmpBar.style.width = Math.max(0, (state.playerMp / state.playerMaxMp) * 100) + '%';
     el.ehpBar.style.width = Math.max(0, (state.enemyHp / state.enemyMaxHp) * 100) + '%';
@@ -329,7 +325,7 @@
   };
 
   function raiseShield(source) {
-    if (!state.playing || state.ended) return;
+    if (!state.playing || state.ended || state.playerHp <= 0) return;
     if (source === 'button' && !voice.practiceMode && !state.deaf) { showToast('声で「盾」と唱えて', 1200); return; }
     const now = performance.now();
     if (now < state.shield.readyAt) { showToast('盾はまだ張れない', 900); return; }
@@ -363,98 +359,92 @@
     el.occBadge.dataset.mode = mode;
   };
 
-  // --- PvP Manager ---
-  let pvpSendTimer = 0;
-  const pvp = new PvPManager({
-    onStatus: (status, msg, code) => {
-      el.pvpStatusTxt.textContent = msg;
-      if (code && pvp.role === 'host') {
-        el.roomCodeVal.textContent = code;
-        el.roomCodeBox.style.display = 'flex';
-      }
-      if (status === 'connected') {
-        el.pvpStartCamBtn.disabled = false;
-        el.pvpStartSimBtn.disabled = false;
-      }
-    },
-    onConnected: () => {
-      showToast('対戦相手と接続しました！開始を選択してください', 2400);
-    },
-    onMessage: (msg) => {
-      handlePvPMessage(msg);
-    },
-    onDisconnected: () => {
-      if (state.playing && state.mode === 'pvp' && !state.ended) {
-        showToast('対戦相手との接続が切れました', 3000);
-        endMatch(true, '相手が切断しました');
+  // --- Party (passphrase rooms, up to six players) ---
+  let sendTimer = 0;
+  let focused = null;
+  const party = window.MagicParty.createParty({
+    THREE, scene,
+    makeAvatar: () => createRivalAvatar(THREE, tex),
+    hooks: {
+      toast: (t, ms) => showToast(t, ms),
+      onRoster: () => renderParty(),
+      onClosed: () => {
+        state.remoteField = null;
+        if (state.mode === 'pvp' && state.playing) endMatch(false, '部屋の持ち主が抜けました', true);
+        else if (!setup.active && el.resultOverlay.style.display !== 'flex') el.startOverlay.style.display = 'flex';
+        renderParty();
+        showToast('部屋が閉じました。同じ合言葉で入り直してください', 3000);
+      },
+      hostField: () => (field.shared && state.arField) ? { ab: field.shared.length, walls: field.walls } : null,
+      onField: (m) => { state.remoteField = m; adoptHostField(); },
+      onBegin: (config) => beginPartyMatch(config),
+      onShot: (msg) => { if (state.playing && state.mode === 'pvp') spawnSharedPvPSpell(SPELLS.find(x => x.id === msg.spellId) || SPELLS[0], msg); },
+      onRemoteHit: (h) => {
+        if (!state.playing) return;
+        const sp = SPELLS.find(x => x.id === h.spellId) || SPELLS[0];
+        // A shot that reached someone is gone for everyone.
+        for (let i = state.enemyProjectiles.length - 1; i >= 0; i--) {
+          if (state.enemyProjectiles[i].id === h.castId) { fx.disposeGroup(state.enemyProjectiles[i].mesh); state.enemyProjectiles.splice(i, 1); }
+        }
+        if (h.shooter !== party.id) return;
+        if (h.blocked) { showToast(`${h.victim.name}の盾に防がれた`, 1200); return; }
+        state.shotsHit++;
+        state.totalDmg += h.dmg;
+        fx.spawnBurst(h.victim.pos.clone(), sp.color, 28, 3.6, 0.24);
+        audio.playImpact(sp, false);
+        showToast(`${h.victim.name}に${sp.name}命中！ -${h.dmg}`, 1300);
+      },
+      onRemoteHeal: (p) => fx.spawnHealSpiral(p.pos.clone()),
+      onEnd: (r) => {
+        const title = r.draw ? '引き分け' : (r.win ? 'あなたの勝ち' : '勝負あり');
+        if (state.playing) endMatch(r.win, `${r.reason}。${r.lines.join(' / ')}`, r.draw);
+        else {
+          el.startOverlay.style.display = 'flex';
+          showToast(title, 2000);
+          renderParty();
+        }
       }
     }
   });
 
-  function handlePvPMessage(msg) {
-    if (msg.type === 'start') {
-      if (!state.playing) showToast('相手が始めました。準備ができたら開始してください', 2600);
-    } else if (msg.type === 'field') {
-      state.remoteField = msg;
-      adoptHostField();
-    } else if (msg.type === 'timeup') {
-      if (state.playing && !state.ended) { state.enemyHp = msg.hp; finishByTime(); }
-    } else if (msg.type === 'state') {
-      state.enemyHp = msg.hp;
-      state.enemyMaxHp = msg.maxHp || 100;
-      if (msg.shared && field.shared) {
-        state.rival.targetPos.set(msg.pos[0], occlusion.floorY + msg.pos[1] - 0.35, msg.pos[2]);
-        state.rival.crouching = msg.pos[1] < field.phoneHeight * 0.75;
-      } else {
-        state.rival.targetPos.set((msg.aimX || 0) * -2.2, 0.05 + (msg.aimY || 0) * 0.6, -5.5);
-      }
-      state.rival.chargingSpell = msg.charging || null;
-      updateHud();
-    } else if (msg.type === 'cast') {
-      if (!state.playing || state.ended) return;
-      const spell = SPELLS.find(s => s.id === msg.spellId) || SPELLS[0];
-      if (msg.blocked) {
-        // Opponent's spell hit their own barrier
-        const origin = state.rival.pos.clone().add(new THREE.Vector3(0, 0.25, 0.4));
-        fx.spawnBurst(origin, spell.color, 12, 2.0, 0.14);
-        return;
-      }
-      if (msg.shared) { if (field.shared) spawnSharedPvPSpell(spell, msg); }
-      else spawnIncomingPvPSpell(spell, msg.castId, msg.aimOffsetX || 0, msg.aimOffsetY || 0);
-    } else if (msg.type === 'hitResult') {
-      if (msg.blocked) {
-        showToast('相手の遮蔽物に阻まれた！', 1400);
-      } else if (msg.hit) {
-        state.shotsHit++;
-        state.totalDmg += msg.dmg || 0;
-        state.rival.hitFlash = 0.22;
-        state.enemyHp = msg.hp;
-        const sp = SPELLS.find(s => s.id === msg.spellId) || SPELLS[0];
-        fx.spawnBurst(state.rival.pos.clone(), sp.color, 28, 3.6, 0.24);
-        audio.playImpact(sp, false);
-        showToast(`${sp.name}命中！ -${msg.dmg}`, 1300);
-        updateHud();
-      }
-    } else if (msg.type === 'heal') {
-      state.enemyHp = msg.hp;
-      fx.spawnHealSpiral(state.rival.pos.clone());
-      showToast('相手が癒しの魔法を唱えた！', 1400);
-      updateHud();
-    } else if (msg.type === 'defeat') {
-      if (!state.ended) {
-        state.enemyHp = 0;
-        updateHud();
-        endMatch(true, '対人戦に勝利した！');
-      }
-    } else if (msg.type === 'rematch') {
-      showToast('相手が再戦を希望しています', 1800);
-      resetAndStartBattle(state.mode, state.cameraActive);
-    }
+  function renderParty() {
+    const joined = party.joined;
+    el.partyForm.style.display = joined ? 'none' : 'flex';
+    el.partyRoom.style.display = joined ? 'flex' : 'none';
+    if (!joined) return;
+    const list = [...party.players.values()].sort((a, b) => a.id - b.id);
+    el.partyStatus.textContent = `合言葉「${party.word}」 ${list.length}/${window.MagicParty.MAX}人` + (party.inMatch && !state.playing ? '・対戦中。次の試合から参加' : '');
+    el.partyList.textContent = '';
+    list.forEach(p => {
+      const row = document.createElement('li');
+      row.style.color = party.color(p.id);
+      row.textContent = `${p.name}${p.id === party.id ? '（あなた）' : ''}${p.id === 1 ? '・部屋の持ち主' : ''}　${p.ready ? '準備OK' : '準備中'}`;
+      el.partyList.appendChild(row);
+    });
+    el.partyArena.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('on', b.dataset.arena === party.arena);
+      b.disabled = !party.host;
+    });
+    const me = party.me();
+    el.partyReady.textContent = party.arena === 'camera' ? (me && me.ready ? '部屋を直す' : '部屋の準備をする') : (me && me.ready ? '準備を取り消す' : '準備OK');
+    el.partyStart.style.display = party.host ? 'inline-flex' : 'none';
+    el.partyStart.disabled = !party.canStart();
+  }
+
+  // Everyone in the room starts at the same moment, after a short count.
+  function beginPartyMatch(config) {
+    state.party = config;
+    el.startOverlay.style.display = 'none';
+    el.resultOverlay.style.display = 'none';
+    setup.close();
+    if (config.arena === 'virtual' && state.cameraActive) closeCamera();
+    showToast(`${config.count}人の決闘。3秒後に開始`, 2600);
+    setTimeout(() => { if (party.joined && party.inMatch) startBattle('pvp', config.arena === 'camera'); }, 3000);
   }
 
   // --- Casting & Projectiles ---
   function triggerCast(spell, source) {
-    if (!state.playing || state.ended) return;
+    if (!state.playing || state.ended || state.playerHp <= 0) return;
     if (source === 'button' && !voice.practiceMode && !state.deaf) {
       // Mandatory Voice Chant enforcement
       el.castBtn.classList.add('nudge');
@@ -499,9 +489,7 @@
       fx.spawnHealSpiral(tipWorld);
       showToast('癒しの光で HP+28 回復！', 1400);
       updateHud();
-      if (state.mode === 'pvp') {
-        pvp.send({ type: 'heal', amount: 28, hp: state.playerHp });
-      }
+      if (state.mode === 'pvp') party.sendHeal(state.playerHp);
       return;
     }
 
@@ -510,7 +498,8 @@
     // Aim ray from screen center reticle (0, 0.08 slightly above center matching #cross at top:46%)
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(new THREE.Vector2(0, 0.08), camera);
-    const enemyRef = state.mode === 'pvp' ? state.rival.pos : state.enemy.pos;
+    const foe = state.mode === 'pvp' ? party.focus(camera) : null;
+    const enemyRef = state.mode === 'pvp' ? (foe ? foe.pos : new THREE.Vector3(0, 0, 0)) : state.enemy.pos;
     const convDist = THREE.MathUtils.clamp(camera.position.distanceTo(enemyRef), 3.2, 12.0);
     const targetPoint = raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, convDist);
 
@@ -543,13 +532,11 @@
         dmgScale,
         age: 0,
         life: 2.1,
-        pvpSent: false
       });
-      // Both players share the same floor frame: send the shot itself.
-      if (state.mode === 'pvp' && field.shared && state.arField) {
+      // Everyone shares the same floor frame: send the shot itself.
+      if (state.mode === 'pvp') {
         const last = state.projectiles[state.projectiles.length - 1];
-        last.pvpSent = true;
-        pvp.send({ type: 'cast', shared: true, castId, spellId: spell.id,
+        party.sendCast({ castId, spellId: spell.id,
           origin: [tipWorld.x, tipWorld.y - occlusion.floorY, tipWorld.z], vel: [last.vel.x, last.vel.y, last.vel.z] });
       }
     });
@@ -566,27 +553,6 @@
     }
   }
 
-  function spawnIncomingPvPSpell(spell, castId, aimOffsetX, aimOffsetY) {
-    const startPos = state.rival.pos.clone().add(new THREE.Vector3(0, 0.45, 0.35));
-    const mesh = fx.buildProjectileMesh(spell);
-    mesh.position.copy(startPos);
-    scene.add(mesh);
-    const target = camera.position.clone().add(new THREE.Vector3(aimOffsetX, -0.05 + aimOffsetY, 0));
-    const dir = target.sub(startPos).normalize();
-    state.enemyProjectiles.push({
-      id: castId,
-      spell,
-      mesh,
-      origin: startPos.clone(),
-      pos: startPos.clone(),
-      vel: dir.multiplyScalar(Math.max(7.0, spell.speed * 0.72)),
-      age: 0,
-      life: 2.6,
-      isPvP: true
-    });
-    showToast(`相手が${spell.name}を放った！`, 1100);
-  }
-
   function spawnSharedPvPSpell(spell, msg) {
     const startPos = new THREE.Vector3(msg.origin[0], occlusion.floorY + msg.origin[1], msg.origin[2]);
     const mesh = fx.buildProjectileMesh(spell);
@@ -594,9 +560,9 @@
     scene.add(mesh);
     state.enemyProjectiles.push({
       id: msg.castId, spell, mesh, origin: startPos.clone(), pos: startPos.clone(),
-      vel: new THREE.Vector3(...msg.vel), age: 0, life: 2.2, isPvP: true, shared: true
+      vel: new THREE.Vector3(...msg.vel), age: 0, life: 2.2, isPvP: true, shared: true, shooter: msg.from
     });
-    showToast(`相手が${spell.name}を放った！`, 1100);
+    showToast(`${msg.name}が${spell.name}を放った！`, 900);
   }
 
   function spawnEnemyBolt() {
@@ -640,10 +606,9 @@
     showToast(`${spellName ? spellName + 'に' : ''}被弾！ HP -${dmg}`, 1400);
 
     if (state.playerHp <= 0) {
-      if (state.mode === 'pvp') {
-        pvp.send({ type: 'defeat' });
-      }
-      endMatch(false, state.mode === 'pvp' ? '相手の魔法に倒れた…' : '魔導人形に敗北した…');
+      // With more players the match goes on; a player who is out only watches.
+      if (state.mode === 'pvp') showToast('脱落。最後まで見届けよう', 2600);
+      else endMatch(false, '魔導人形に敗北した…');
     }
   }
 
@@ -666,6 +631,7 @@
     const elapsed = ((performance.now() - state.startTime) / 1000).toFixed(1);
     const acc = state.shotsFired > 0 ? Math.round((state.shotsHit / state.shotsFired) * 100) : 0;
     el.resultStats.textContent = `経過時間 ${elapsed}秒 ・ 命中率 ${acc}% (${state.shotsHit}/${state.shotsFired}) ・ 与ダメージ ${state.totalDmg} ・ 壁で止まった弾 ${state.wallBlocks}`;
+    el.rematchBtn.textContent = state.mode === 'pvp' ? '部屋に戻る' : '再戦する';
     el.resultOverlay.style.display = 'flex';
   }
 
@@ -787,6 +753,12 @@
     el.resultOverlay.style.display = 'none';
     await sensors;
     if (!await openCamera()) {
+      if (mode === 'pvp') {
+        showToast('カメラが使えません。仮想空間を選んでください', 2600);
+        el.startOverlay.style.display = 'flex';
+        renderParty();
+        return;
+      }
       showToast('カメラが使えないため仮想空間で始めます', 2200);
       startBattle(mode, false);
       return;
@@ -795,32 +767,39 @@
     document.body.classList.add('ar');
     occlusion.setMode('field', '部屋を登録中');
     camera.position.set(...field.camPos);
-    setup.open(mode);
+    setup.open(mode, { guest: mode === 'pvp' && !party.host });
   }
 
   const setup = window.MagicSetup.createSetup({
     THREE, scene, field, occlusion, video: el.video, canvas: el.canvas, showToast,
-    onStart: (mode) => startBattle(mode, true),
-    onCancel: () => { closeCamera(); el.startOverlay.style.display = 'flex'; }
+    onStart: (mode) => {
+      if (mode !== 'pvp') { startBattle(mode, true); return; }
+      readyUp(true);
+      el.startOverlay.style.display = 'flex';
+    },
+    onCancel: () => { closeCamera(); el.startOverlay.style.display = 'flex'; renderParty(); }
   });
   occlusion.setMode('virtual', '仮想地形');
 
   // The guest uses the host's walls, and matches the host's idea of distance.
   function adoptHostField() {
     const m = state.remoteField;
-    if (!m || pvp.role !== 'guest' || !field.shared || !state.arField) return;
-    state.remoteField = null;
+    if (!m || party.host || !field.shared || !state.arField) return;
     field.setPhoneHeight(field.phoneHeight * (m.ab / field.shared.length));
-    if (m.walls.length) field.walls = m.walls;
+    field.walls = m.walls.map(w => ({ a: [...w.a], b: [...w.b], h: w.h, src: w.src }));
     occlusion.setFieldWalls(field.walls, field.floorY);
-    showToast('相手の部屋の登録を使います', 1600);
+    showToast('部屋の持ち主の壁を使います', 1600);
   }
 
   function prepareArena() {
     occlusion.setMode('field', field.walls.length ? `登録した壁 ${field.walls.length}枚` : '仮の壁');
     let walls = field.walls;
     const ahead = field.sensorActive ? G.headingOf(field.quat()) : 0;
-    if (!walls.length) {
+    if (!walls.length && state.mode === 'pvp' && field.shared) {
+      // Same two walls for everyone, placed in the shared floor frame between the two sides.
+      walls = [-1, 1].map(x => ({ a: [x - 0.4, 0], b: [x + 0.4, 0], h: 1.1, src: 'virtual' }));
+      showToast('登録した壁がないので、仮の壁を置きました', 2200);
+    } else if (!walls.length) {
       // Nothing registered: two see-through walls in front so that hiding still works.
       walls = [-1.2, 1.2].map(x => {
         const at = dx => { const v = G.rotY([x + dx, 0, -2.3], ahead); return [field.camPos[0] + v[0], field.camPos[2] + v[2]]; };
@@ -846,6 +825,7 @@
     state.playerHp = state.playerMaxHp = 100;
     state.playerMp = state.playerMaxMp = 100;
     state.enemyHp = state.enemyMaxHp = mode === 'pvp' ? 100 : 140;
+    if (mode !== 'pvp') state.party = null;
     state.shotsFired = 0;
     state.shotsHit = 0;
     state.totalDmg = 0;
@@ -868,8 +848,19 @@
     state.projectiles = [];
     state.enemyProjectiles = [];
 
+    if (mode === 'pvp') adoptHostField();
+
     let ahead = 0, origin = new THREE.Vector3(0, 0, 1.2);
-    if (state.arField) {
+    if (mode === 'pvp' && !state.arField) {
+      // Camera-less party: everyone stands on a circle, facing the middle.
+      const a = state.party.index / state.party.count * Math.PI * 2;
+      origin.set(Math.sin(a) * 4, 0, -1.5 + Math.cos(a) * 4);
+      occlusion.setMode('virtual', '仮想地形');
+      occlusion.resolveXZCollision(origin, 0.38);
+      const want = Math.atan2(origin.x, origin.z + 1.5);
+      state.aimYaw = want;
+      if (field.sensorActive) { field.dragYaw = 0; field.dragYaw = want - G.headingOf(field.quat()); }
+    } else if (state.arField) {
       ahead = prepareArena();
       origin.set(...field.camPos);
     } else {
@@ -890,27 +881,17 @@
     state.enemy.flankGoal = null;
     state.enemy.lastSeenPlayerPos.copy(camera.position);
 
-    state.rival.pos.set(origin.x + front[0] * reach, occlusion.floorY + 0.70, origin.z + front[2] * reach);
-    state.rival.targetPos.copy(state.rival.pos);
-
+    focused = null;
     golem.visible = (mode === 'solo');
-    rivalAvatar.visible = (mode === 'pvp');
-    el.enemyLabel.textContent = mode === 'pvp' ? '対戦相手 HP' : '魔導人形 HP';
-    el.pvpBadge.textContent = mode === 'pvp' ? `対人戦(${pvp.role === 'host' ? 'ホスト' : 'ゲスト'})` : '';
+    el.enemyLabel.textContent = mode === 'pvp' ? '相手' : '魔導人形 HP';
     el.pvpBadge.style.display = mode === 'pvp' ? 'inline-flex' : 'none';
     el.startOverlay.style.display = 'none';
     el.resultOverlay.style.display = 'none';
     document.body.classList.add('playing');
 
-    if (mode === 'pvp') {
-      pvp.send({ type: 'start' });
-      if (pvp.role === 'host' && field.shared && state.arField) pvp.send({ type: 'field', ab: field.shared.length, walls: field.walls });
-      adoptHostField();
-    }
-
     updateHud();
     voice.start();
-    showToast(mode === 'pvp' ? '対人決闘 開始！呪文名を唱えよ！' : '魔導人形が現れた！呪文名を唱えよ！', 2200);
+    showToast(mode === 'pvp' ? '決闘 開始！呪文名を唱えよ！' : '魔導人形が現れた！呪文名を唱えよ！', 2200);
   }
 
   function resetAndStartBattle(mode, useCamera) {
@@ -921,58 +902,68 @@
   el.btnSoloCam.addEventListener('click', () => openSetup('solo'));
   el.btnSoloSim.addEventListener('click', () => startBattle('solo', false));
 
-  el.btnHostPvP.addEventListener('click', () => {
+  el.btnParty.addEventListener('click', () => {
     el.btnStack.style.display = 'none';
-    el.pvpPanel.style.display = 'flex';
-    el.roomCodeBox.style.display = 'none';
-    el.joinInputWrap.style.display = 'none';
-    el.pvpStartCamBtn.disabled = true;
-    el.pvpStartSimBtn.disabled = true;
-    pvp.hostRoom();
+    el.partyPanel.style.display = 'flex';
+    renderParty();
   });
-
-  el.btnJoinPvP.addEventListener('click', () => {
-    el.btnStack.style.display = 'none';
-    el.pvpPanel.style.display = 'flex';
-    el.roomCodeBox.style.display = 'none';
-    el.joinInputWrap.style.display = 'flex';
-    el.pvpStartCamBtn.disabled = true;
-    el.pvpStartSimBtn.disabled = true;
-    el.pvpStatusTxt.textContent = 'ホストの5桁コードを入力';
+  el.partyJoin.addEventListener('click', async () => {
+    audio.ensure();
+    el.partyJoin.disabled = true;
+    el.partyJoin.textContent = '接続中…';
+    try {
+      await party.join(el.partyWord.value, el.partyName.value);
+    } catch (e) {
+      const why = { word: '合言葉を入れてください', full: 'この部屋は6人でいっぱいです', unsupported: 'このブラウザでは対戦できません' };
+      showToast(why[e.message] || 'つながりませんでした。少し待ってもう一度', 2600);
+    }
+    el.partyJoin.disabled = false;
+    el.partyJoin.textContent = '部屋に入る';
+    renderParty();
   });
+  el.partyArena.querySelectorAll('button').forEach(b => b.addEventListener('click', () => party.setArena(b.dataset.arena)));
 
-  el.confirmJoinBtn.addEventListener('click', () => {
-    pvp.joinRoom(el.joinCodeInput.value);
+  // The microphone and sound must be opened by a tap; the match itself starts from the network.
+  function readyUp(ready) {
+    if (ready) { audio.ensure(); voice.start(); }
+    party.setReady(ready);
+    renderParty();
+  }
+  el.partyReady.addEventListener('click', () => {
+    if (party.arena === 'camera') { party.setReady(false); voice.start(); openSetup('pvp'); }
+    else { field.startSensors(); readyUp(!party.me().ready); }
   });
-
-  el.copyCodeBtn.addEventListener('click', () => {
-    const code = el.roomCodeVal.textContent;
-    if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
-    showToast('部屋コードをコピーしました: ' + code, 1500);
-  });
-
-  el.pvpStartCamBtn.addEventListener('click', () => openSetup('pvp'));
-  el.pvpStartSimBtn.addEventListener('click', () => startBattle('pvp', false));
-  el.pvpBackBtn.addEventListener('click', () => {
-    pvp.destroy();
-    el.pvpPanel.style.display = 'none';
+  el.partyStart.addEventListener('click', () => party.start());
+  el.partyBack.addEventListener('click', () => {
+    party.leave();
+    state.remoteField = null;
+    voice.stop();
+    closeCamera();
+    field.shared = null;
+    el.partyPanel.style.display = 'none';
     el.btnStack.style.display = 'flex';
   });
 
   el.rematchBtn.addEventListener('click', () => {
-    if (state.mode === 'pvp') pvp.send({ type: 'rematch' });
+    if (state.mode === 'pvp') {
+      // Back to the room: everyone gets ready again with the same walls.
+      el.resultOverlay.style.display = 'none';
+      el.startOverlay.style.display = 'flex';
+      renderParty();
+      return;
+    }
     resetAndStartBattle(state.mode, state.cameraActive);
   });
 
   el.titleReturnBtn.addEventListener('click', () => {
-    pvp.destroy();
+    party.leave();
     voice.stop();
     closeCamera();
     field.shared = null;
     state.playing = false;
     state.ended = false;
     el.resultOverlay.style.display = 'none';
-    el.pvpPanel.style.display = 'none';
+    el.partyPanel.style.display = 'none';
     el.btnStack.style.display = 'flex';
     el.startOverlay.style.display = 'flex';
   });
@@ -1124,8 +1115,9 @@
         showToast('周りを一度見て、ぶつかる物がないか確かめて', 2400);
       }
       if (state.timeLeft <= 0) {
-        if (state.mode === 'pvp') pvp.send({ type: 'timeup', hp: state.playerHp });
-        finishByTime();
+        if (state.mode !== 'pvp') finishByTime();
+        else if (party.host) party.timeUp();
+        else if (state.timeLeft < -5) party.finishLocal();
       }
       // Microphone open but nothing heard for a while: let the button cast, and restart listening.
       if (!state.deaf && voice.active && !voice.practiceMode && now - Math.max(voice.lastResultAt || 0, state.matchStartedAt) > 15000) {
@@ -1170,12 +1162,14 @@
       }
 
       const offArrow = document.getElementById('offArrow');
-      const rel = (state.mode === 'pvp' ? state.rival.pos : state.enemy.pos).clone().applyMatrix4(camera.matrixWorldInverse);
+      if (state.mode === 'pvp') focused = party.focus(camera);
+      const targetPosNow = state.mode === 'pvp' ? (focused ? focused.pos : camera.position.clone().add(new THREE.Vector3(0, 0, -5).applyQuaternion(camera.quaternion))) : state.enemy.pos;
+      const rel = targetPosNow.clone().applyMatrix4(camera.matrixWorldInverse);
       const seen = rel.z < 0 && Math.abs(rel.x / -rel.z) < Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect;
       offArrow.setAttribute('class', seen ? '' : (rel.x < 0 ? 'left' : 'right'));
 
       // --- Cover, Occlusion & Distance HUD Feedback ---
-      const targetWorld = (state.mode === 'pvp' ? state.rival.pos : state.enemy.pos).clone();
+      const targetWorld = targetPosNow.clone();
       const targetNdc = targetWorld.clone().project(camera);
       const aimDist = Math.hypot(targetNdc.x, targetNdc.y - 0.08);
       const blocked = occlusion.isPointOccluded(targetWorld, camera);
@@ -1196,7 +1190,10 @@
       const distBand = playerEnemyDist < 4.0 ? 'near' : (playerEnemyDist <= 7.0 ? 'mid' : 'far');
       const bandLabel = distBand === 'near' ? '近距離' : (distBand === 'mid' ? '中距離' : '遠距離');
       el.distRow.dataset.band = distBand;
-      el.distRow.textContent = `${playerEnemyDist.toFixed(1)}m・${bandLabel}・残り${Math.max(0, Math.ceil(state.timeLeft))}秒`;
+      const secs = Math.max(0, Math.ceil(state.timeLeft));
+      el.distRow.textContent = state.mode === 'pvp'
+        ? `${playerEnemyDist.toFixed(1)}m・残り${secs}秒・${party.aliveCount()}人`
+        : `${playerEnemyDist.toFixed(1)}m・${bandLabel}・残り${secs}秒`;
 
       // --- Solo Enemy AI (Grounded on Floor, Flanking, Pursuit, Cover) ---
       if (state.mode === 'solo') {
@@ -1336,38 +1333,13 @@
           gp.stoneMat.emissiveIntensity = 0;
         }
       } else {
-        // --- PvP Rival Sync & Animation ---
-        state.rival.pos.lerp(state.rival.targetPos, Math.min(1, dt * 6));
-        rivalAvatar.position.copy(state.rival.pos);
-        const shared = field.shared && state.arField;
-        if (!shared) state.rival.pos.y = occlusion.floorY + 0.70;
-        rivalAvatar.position.y = occlusion.floorY + 0.70 - (shared && state.rival.crouching ? 0.45 : 0);
-        rivalAvatar.userData.parts.bodyGroup.position.y = Math.sin(idleT * 2.2) * 0.04;
-        rivalAvatar.lookAt(camera.position.x, rivalAvatar.position.y, camera.position.z);
-        const rp = rivalAvatar.userData.parts;
-        rp.runeDisc.rotation.z += dt * 1.1;
-        if (state.rival.hitFlash > 0) {
-          state.rival.hitFlash = Math.max(0, state.rival.hitFlash - dt);
-          rp.stoneMat.emissive.setHex(0xffffff);
-          rp.stoneMat.emissiveIntensity = state.rival.hitFlash * 2.5;
-        } else {
-          rp.stoneMat.emissiveIntensity = 0;
-        }
-
-        // Send local PvP state at ~14Hz
-        pvpSendTimer += dt;
-        if (pvpSendTimer >= 0.07) {
-          pvpSendTimer = 0;
-          pvp.send({
-            type: 'state',
-            hp: state.playerHp,
-            maxHp: state.playerMaxHp,
-            shared: !!(field.shared && state.arField),
-            pos: [camera.position.x, camera.position.y - occlusion.floorY, camera.position.z],
-            aimX: state.aimYaw,
-            aimY: state.aimPitch,
-            charging: state.wandAnim.phase === 'charge' ? SPELLS[state.selectedSpellIdx].id : null
-          });
+        // --- Other players ---
+        party.update(dt, occlusion.floorY, camera, idleT);
+        sendTimer += dt;
+        if (sendTimer >= 0.1) {
+          sendTimer = 0;
+          party.sendState({ hp: state.playerHp, crouch: state.crouching,
+            pos: [camera.position.x, camera.position.y - occlusion.floorY, camera.position.z] });
         }
       }
 
@@ -1402,34 +1374,21 @@
           audio.playImpact(p.spell, true);
           state.wallBlocks++;
           showToast(`${wallHit.label}に遮られた！`, 1100);
-          if (state.mode === 'pvp' && !p.pvpSent) {
-            p.pvpSent = true;
-            pvp.send({ type: 'cast', spellId: p.spell.id, blocked: true });
-          }
           fx.disposeGroup(p.mesh);
           state.projectiles.splice(i, 1);
           continue;
         }
 
-        // In PvP, once bolt travels past mid-range safely past local occlusion, transmit aim offset relative to rival
-        if (state.mode === 'pvp' && !p.pvpSent && p.pos.distanceTo(p.origin) >= 3.0) {
-          p.pvpSent = true;
-          const tRival = (state.rival.pos.z - p.pos.z) / (p.vel.z || -1);
-          const projX = p.pos.x + p.vel.x * tRival;
-          const projY = p.pos.y + p.vel.y * tRival;
-          pvp.send({
-            type: 'cast',
-            castId: p.id,
-            spellId: p.spell.id,
-            blocked: false,
-            aimOffsetX: THREE.MathUtils.clamp((projX - state.rival.pos.x) * 0.45, -1.8, 1.8),
-            aimOffsetY: THREE.MathUtils.clamp((projY - state.rival.pos.y) * 0.45, -1.0, 1.0)
-          });
-        }
-
         // 2. Check Target Hit with Distance-Scaled Damage & Hitbox (never hit through walls)
-        const targetPos = state.mode === 'pvp' ? state.rival.pos : state.enemy.pos;
+        // In a party the one being hit decides; here the shot only stops at whoever it reaches.
+        const reached = state.mode === 'pvp'
+          ? party.opponents().find(o => o.seenPos && p.pos.distanceTo(o.pos) < 0.72 + p.spell.radius * 1.4 * (p.size || 1)) : null;
+        const targetPos = state.mode === 'pvp' ? (reached ? reached.pos : null) : state.enemy.pos;
         const travelDist = p.pos.distanceTo(p.origin);
+        if (!targetPos) {
+          if (p.life <= 0 || travelDist > 22) { fx.disposeGroup(p.mesh); state.projectiles.splice(i, 1); }
+          continue;
+        }
         const effectDist = p.launchPos ? p.launchPos.distanceTo(targetPos) : travelDist;
         const distFx = computeDistanceEffect(p.spell, effectDist);
         const hitThreshold = 0.72 + p.spell.radius * 1.4 * distFx.hitRadiusMult * (p.size || 1);
@@ -1486,9 +1445,6 @@
           fx.spawnBurst(wallHit.pos, ep.spell.color, 20, 3.0, 0.18, ep.spell.id);
           audio.playImpact(ep.spell, true);
           showToast(`${wallHit.label}が敵の魔法を防いだ！`, 1200);
-          if (ep.isPvP) {
-            pvp.send({ type: 'hitResult', castId: ep.id, blocked: true, hit: false, dmg: 0, hp: state.playerHp });
-          }
           fx.disposeGroup(ep.mesh);
           state.enemyProjectiles.splice(i, 1);
           continue;
@@ -1498,22 +1454,17 @@
         const distToPlayer = ep.pos.distanceTo(camera.position);
         const passedTarget = !ep.shared && ep.origin && ep.pos.distanceTo(ep.origin) > ep.origin.distanceTo(camera.position) + 0.55;
         if (distToPlayer < 0.72 || passedTarget || ep.life <= 0) {
-          const hitPlayer = distToPlayer < 0.78;
+          const hitPlayer = distToPlayer < 0.78 && state.playerHp > 0;
           if (hitPlayer && state.shield.hp > 0) {
             state.shield.hp--;
             fx.spawnBurst(ep.pos, 0x8ce8ff, 24, 2.6, 0.18);
             audio.playImpact(ep.spell, true);
             showToast('盾が防いだ！', 1100);
-            if (ep.isPvP) pvp.send({ type: 'hitResult', castId: ep.id, blocked: true, hit: false, dmg: 0, hp: state.playerHp });
+            if (ep.isPvP) party.sendHit({ castId: ep.id, shooter: ep.shooter, spellId: ep.spell.id, blocked: true, dmg: 0, hp: state.playerHp });
           } else if (hitPlayer) {
             const dmg = ep.isPvP ? ep.spell.dmg : 11;
-            if (ep.isPvP) {
-              const newHp = Math.max(0, state.playerHp - dmg);
-              pvp.send({ type: 'hitResult', castId: ep.id, blocked: false, hit: true, spellId: ep.spell.id, dmg, hp: newHp });
-            }
             applyPlayerDamage(dmg, ep.isPvP ? ep.spell.name : '魔導弾');
-          } else if (ep.isPvP) {
-            pvp.send({ type: 'hitResult', castId: ep.id, blocked: false, hit: false, dmg: 0, hp: state.playerHp });
+            if (ep.isPvP) party.sendHit({ castId: ep.id, shooter: ep.shooter, spellId: ep.spell.id, blocked: false, dmg, hp: state.playerHp });
           }
           fx.disposeGroup(ep.mesh);
           state.enemyProjectiles.splice(i, 1);
@@ -1538,7 +1489,7 @@
   // Expose QA hook for automated Puppeteer verification
   window.__MAGIC_AR = {
     getState: () => {
-      const targetPos = state.mode === 'pvp' ? state.rival.pos : state.enemy.pos;
+      const targetPos = state.mode === 'pvp' ? (focused ? focused.pos : camera.position) : state.enemy.pos;
       return {
         playing: state.playing,
         ended: state.ended,
@@ -1570,7 +1521,11 @@
       };
     },
     setPracticeMode: (v) => voice.setPracticeMode(v),
-    field, setup, occlusion, camera,
+    field, setup, occlusion, camera, party,
+    hurt: (dmg) => {
+      applyPlayerDamage(dmg, '試験');
+      if (state.mode === 'pvp') party.sendHit({ castId: 'qa', shooter: 0, spellId: 'fire', blocked: false, dmg, hp: state.playerHp });
+    },
     raiseShield: () => raiseShield('button'),
     setTimeLeft: (v) => { state.timeLeft = v; },
     simulateVoiceChant: (spellName) => {
