@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>魔法の杖AR 8th Wall試作</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#000;font-family:sans-serif;color:#fff}
+#camerafeed{position:fixed;inset:0;width:100%;height:100%}
+#hud{position:fixed;top:calc(env(safe-area-inset-top) + 10px);left:50%;transform:translateX(-50%);text-align:center;pointer-events:none;z-index:5}
+#hpbar{width:150px;height:6px;background:rgba(255,255,255,.25);border-radius:3px;margin:0 auto;overflow:hidden}
+#hpfill{height:100%;width:100%;background:#ff5a5a;transition:width .2s}
+#dist{font-size:12px;margin-top:4px;text-shadow:0 1px 3px #000}
+#msg{position:fixed;top:18%;left:50%;transform:translateX(-50%);font-size:15px;text-shadow:0 1px 4px #000;z-index:5;pointer-events:none;text-align:center;width:90%}
+.btn{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 28px);width:72px;height:72px;border-radius:50%;
+ background:rgba(20,20,30,.35);border:1.5px solid rgba(255,255,255,.65);z-index:6;
+ display:flex;align-items:center;justify-content:center;color:#fff}
+.btn:active{background:rgba(255,255,255,.3)}
+.btn svg{width:34px;height:34px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#shoot{right:26px;width:84px;height:84px}
+#place{left:26px}
+#recenter{left:26px;bottom:calc(env(safe-area-inset-bottom) + 116px);width:56px;height:56px}
+#recenter svg{width:26px;height:26px}
+#overlay{position:fixed;inset:0;background:rgba(8,10,22,.92);z-index:10;display:flex;flex-direction:column;
+ align-items:center;justify-content:center;gap:18px;padding:28px;text-align:center}
+#overlay h1{font-size:20px;font-weight:600}
+#overlay p{font-size:14px;line-height:1.7;color:#cfd6ee;max-width:340px}
+.bigbtn{background:rgba(255,255,255,.12);border:1.5px solid rgba(255,255,255,.7);color:#fff;
+ font-size:16px;padding:14px 42px;border-radius:999px}
+#errbox{display:none;max-width:92%;text-align:left}
+#errtext{font-size:11px;white-space:pre-wrap;word-break:break-all;background:rgba(255,255,255,.08);
+ padding:10px;border-radius:8px;max-height:30vh;overflow:auto}
+.row{display:flex;gap:12px}
+</style></head><body>
+<canvas id="camerafeed"></canvas>
+<div id="hud"><div id="hpbar"><div id="hpfill"></div></div><div id="dist"></div></div>
+<div id="msg"></div>
+<button class="btn" id="place" aria-label="敵を置く"><svg viewBox="0 0 24 24"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.4"/></svg></button>
+<button class="btn" id="recenter" aria-label="中心を合わせ直す"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+<button class="btn" id="shoot" aria-label="魔法を撃つ"><svg viewBox="0 0 24 24"><path d="M4 20L15 9"/><path d="M17 3l.9 2.6L20.5 6.5l-2.6.9L17 10l-.9-2.6L13.5 6.5l2.6-.9z"/><circle cx="20" cy="15" r="1.2"/></svg></button>
+<div id="overlay">
+ <h1>魔法の杖AR<br>8th Wall試作</h1>
+ <p>部屋の中に敵を1体置いて、近づく・離れる・回り込む・物陰に隠れる、で位置がずれないか確かめる試作です。カメラを使います。</p>
+ <button class="bigbtn" id="start">はじめる</button>
+ <div id="errbox"><div id="errtext"></div>
+  <div class="row" style="margin-top:12px;justify-content:center">
+   <button class="bigbtn" id="retry">もう一度</button>
+   <button class="bigbtn" id="copyerr">エラーをコピー</button>
+  </div>
+ </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1/dist/xr.js" async crossorigin="anonymous" data-preload-chunks="slam"></script>
+<script>
+(function(){
+'use strict';
+var started=false, scene=null, camera=null, enemy=null, ring=null;
+var hp=5, projectiles=[], lastT=performance.now(), placed=false;
+var msgEl=document.getElementById('msg'), distEl=document.getElementById('dist');
+function say(t,ms){msgEl.textContent=t;if(ms)setTimeout(function(){if(msgEl.textContent===t)msgEl.textContent='';},ms);}
+function showError(e){
+ var box=document.getElementById('errbox'), ov=document.getElementById('overlay');
+ ov.style.display='flex'; box.style.display='block';
+ document.getElementById('start').style.display='none';
+ document.getElementById('errtext').textContent=String(e&&e.stack||e);
+}
+window.addEventListener('error',function(ev){ if(started) showError(ev.message||ev.error); });
+document.getElementById('retry').onclick=function(){location.reload();};
+document.getElementById('copyerr').onclick=function(){
+ var t=document.getElementById('errtext').textContent;
+ if(navigator.clipboard) navigator.clipboard.writeText(t);
+};
+
+function buildEnemy(){
+ var g=new THREE.Group();
+ var body=new THREE.Mesh(new THREE.ConeGeometry(0.42,1.15,24),
+   new THREE.MeshStandardMaterial({color:0x5a2d82,roughness:0.55}));
+ body.position.y=0.58; g.add(body);
+ var head=new THREE.Mesh(new THREE.SphereGeometry(0.27,24,18),
+   new THREE.MeshStandardMaterial({color:0x8e5bb5,roughness:0.45}));
+ head.position.y=1.32; g.add(head);
+ [-0.1,0.1].forEach(function(x){
+   var eye=new THREE.Mesh(new THREE.SphereGeometry(0.045,12,10),
+     new THREE.MeshBasicMaterial({color:0xffe27a}));
+   eye.position.set(x,1.38,0.24); g.add(eye);
+ });
+ var horn=new THREE.Mesh(new THREE.ConeGeometry(0.09,0.34,12),
+   new THREE.MeshStandardMaterial({color:0xd9c6f2,roughness:0.4}));
+ horn.position.y=1.68; g.add(horn);
+ return g;
+}
+
+function placeEnemy(){
+ if(!scene||!camera) return;
+ var dir=new THREE.Vector3(); camera.getWorldDirection(dir); dir.y=0;
+ if(dir.lengthSq()<0.001) dir.set(0,0,-1); dir.normalize();
+ var p=camera.position.clone().add(dir.multiplyScalar(2.5));
+ p.y=camera.position.y-1.4; // 床の目安
+ if(!enemy){
+   enemy=buildEnemy(); scene.add(enemy);
+   ring=new THREE.Mesh(new THREE.RingGeometry(0.45,0.55,40),
+     new THREE.MeshBasicMaterial({color:0xffe27a,side:THREE.DoubleSide,transparent:true,opacity:0.85}));
+   ring.rotation.x=-Math.PI/2; scene.add(ring);
+ }
+ enemy.position.copy(p); ring.position.set(p.x,p.y+0.02,p.z);
+ // 置いた時点のカメラ方向を向く
+ enemy.lookAt(camera.position.x,p.y,camera.position.z);
+ hp=5; placed=true; updateHp();
+ say('敵を置いた。歩いて近づいたり回り込んだりしてみて',3500);
+}
+function updateHp(){document.getElementById('hpfill').style.width=Math.max(0,hp/5*100)+'%';}
+
+function shoot(){
+ if(!scene||!camera||!placed||hp<=0) return;
+ var dir=new THREE.Vector3(); camera.getWorldDirection(dir);
+ var m=new THREE.Mesh(new THREE.SphereGeometry(0.07,14,12),
+   new THREE.MeshBasicMaterial({color:0x9be7ff}));
+ m.position.copy(camera.position).add(dir.clone().multiplyScalar(0.3));
+ scene.add(m);
+ projectiles.push({mesh:m,vel:dir.multiplyScalar(7),life:2.5});
+}
+
+function step(dt){
+ if(enemy&&camera&&placed){
+   var d=camera.position.distanceTo(enemy.position.clone().setY(camera.position.y));
+   distEl.textContent='敵まで '+d.toFixed(1)+' m';
+   enemy.rotation.y+=dt*0.4; // その場でゆっくり回る（位置は固定）
+ }
+ for(var i=projectiles.length-1;i>=0;i--){
+   var pr=projectiles[i]; pr.life-=dt;
+   pr.mesh.position.add(pr.vel.clone().multiplyScalar(dt));
+   var hit=false;
+   if(enemy&&hp>0){
+     var c=enemy.position.clone(); c.y+=0.9;
+     if(pr.mesh.position.distanceTo(c)<0.62) hit=true;
+   }
+   if(hit){
+     hp--; updateHp();
+     say(hp>0?'当たった':'倒した。左下のボタンで置き直せる',2200);
+     if(hp<=0&&enemy) enemy.visible=false, ring.visible=false;
+   }
+   if(hit||pr.life<=0){ scene.remove(pr.mesh); projectiles.splice(i,1); }
+ }
+}
+
+var sceneModule={
+ name:'wand-trial8',
+ onStart:function(){
+   var xr=XR8.Threejs.xrScene(); scene=xr.scene; camera=xr.camera;
+   scene.add(new THREE.HemisphereLight(0xffffff,0x334,1.15));
+   var sun=new THREE.DirectionalLight(0xffffff,0.9);
+   sun.position.set(2,6,3); scene.add(sun);
+   XR8.XrController.updateCameraProjectionMatrix({
+     origin:camera.position, facing:camera.quaternion});
+   say('左下のボタンで、向いている先に敵を置いて',4000);
+ },
+ onUpdate:function(){
+   var now=performance.now(), dt=Math.min(0.05,(now-lastT)/1000); lastT=now;
+   step(dt);
+ }
+};
+
+function run(){
+ try{
+   XR8.addCameraPipelineModules([
+     XR8.GlTextureRenderer.pipelineModule(),
+     XR8.Threejs.pipelineModule(),
+     XR8.XrController.pipelineModule(),
+     sceneModule
+   ]);
+   XR8.run({canvas:document.getElementById('camerafeed'),
+     allowedDevices:XR8.XrConfig.device().ANY});
+ }catch(e){ showError(e); }
+}
+
+document.getElementById('start').onclick=function(){
+ document.getElementById('overlay').style.display='none';
+ started=true;
+ if(window.XR8){ run(); }
+ else{
+   var waited=0;
+   var iv=setInterval(function(){
+     waited+=250;
+     if(window.XR8){ clearInterval(iv); run(); }
+     else if(waited>20000){ clearInterval(iv);
+       showError('8th Wallエンジンの読み込みが20秒以内に終わらなかった'); }
+   },250);
+ }
+};
+document.getElementById('place').onclick=function(e){e.stopPropagation();placeEnemy();};
+document.getElementById('shoot').onclick=function(e){e.stopPropagation();shoot();};
+document.getElementById('recenter').onclick=function(e){
+ e.stopPropagation();
+ try{ if(XR8.XrController.recenter) XR8.XrController.recenter(); say('中心を合わせ直した',1800); }
+ catch(err){ showError(err); }
+};
+document.getElementById('camerafeed').addEventListener('touchend',function(){ shoot(); });
+})();
+</script>
+</body></html>
